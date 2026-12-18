@@ -1,0 +1,23 @@
+# EGL (EmberGL) demo
+#
+# This entry belongs into the "select LVGL demo" choice of application/Kconfig
+# (next to AIC_LVGL_METER_DEMO, AIC_LVGL_SLIDE_DEMO, ...). Either copy the
+# config block below into that choice, or add this line to application/Kconfig
+# inside the choice block:
+#
+#     source "packages/artinchip/lvgl-ui/aic_demo/egl_demo/Kconfig"
+#
+# When selected, packages/artinchip/lvgl-ui/aic_demo/egl_demo/SConscript builds
+# the demo and egl_demo.c provides ui_init() for aic_ui.c.
+
+config AIC_LVGL_EGL_DEMO
+    bool "LVGL EmberGL (EGL) canvas demo"
+    depends on AIC_LVGL_DEMO
+    help
+      EmberGL (software 3D rasterizer) rendered into an LVGL canvas.
+
+      The demo ports the eight EmberGL reference examples (rects, monkey,
+      cube, speedometer, PBR monkey, cluster culling, tight memory) and adds a
+      control panel to switch between them and to change the render
+      parameters (camera distance/angles/fov, light direction, speed, canvas
+      resolution).

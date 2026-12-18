@@ -1,0 +1,27 @@
+from building import *
+import os
+
+# EGL (EmberGL) demo:
+#   *.c            the LVGL integration (canvas device, render context, demos)
+#   egl_lib/*.c    the EmberGL-C library itself
+#   egl_demo/*.h   the reference example assets (P3G meshes / PTX textures).
+#                  The reference .c files in egl_demo/ are NOT compiled, they are
+#                  only there as documentation for the ports.
+cwd = GetCurrentDir()
+group = []
+
+src  = Glob('*.c')
+src += Glob('egl_lib/*.c')
+
+inc = [
+    cwd,
+    os.path.join(cwd, 'egl_lib'),
+    os.path.join(cwd, 'egl_demo'),
+]
+
+# EGL_RELEASE: asserts stay enabled but the pedantic ones and the per-pixel
+# debug logs are compiled out, which matters for the software rasterizer.
+group = group + DefineGroup('EGL-demo', src, depend=['AIC_LVGL_EGL_DEMO'],
+                            CPPPATH=inc, CPPDEFINES=['EGL_RELEASE'])
+
+Return('group')

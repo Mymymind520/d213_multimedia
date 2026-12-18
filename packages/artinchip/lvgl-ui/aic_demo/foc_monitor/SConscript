@@ -1,0 +1,26 @@
+﻿# FOC dual motor monitor - build script
+from building import *
+import os
+
+cwd = GetCurrentDir()
+src = []
+CPPPATH = [cwd]
+
+for sub in ['', 'core', 'comm', 'ui']:
+    path = os.path.join(cwd, sub)
+    if os.path.isdir(path):
+        src += Glob(os.path.join(sub, '*.c') if sub else '*.c')
+        CPPPATH.append(path)
+
+if GetDepend(['LVGL_STORAGE_PATH']):
+    ins_dst = GetDepend('LVGL_STORAGE_PATH').strip('"/')
+else:
+    ins_dst = 'rodata/lvgl_data'
+
+install = [('assets/font', ins_dst)]
+
+group = DefineGroup('LVGL-port', src, depend = ['AIC_LVGL_FOC_MONITOR'],
+                    CPPPATH = CPPPATH, INSTALL = install)
+
+Return('group')
+

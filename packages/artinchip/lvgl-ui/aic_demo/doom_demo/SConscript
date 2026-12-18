@@ -1,0 +1,55 @@
+from building import *
+import os
+
+# Doom (Chocolate Doom derived) demo:
+#   *.c            LVGL front end (canvas + touch panel) and the port layer
+#   doom_lib/*.c   the game core itself
+#
+# The IWAD (doom1.wad, doom.wad, ...) is a commercial/shareware data file and
+# is NOT part of the SDK: it is read at run time from LVGL_DOOM_WAD_DIR
+# (default /sdcard/doom, with /rodata/doom as a fallback).
+#
+# When the configured directory is below /rodata, the files in assets/doom/
+# are installed into the rodata partition at build time.
+
+cwd = GetCurrentDir()
+group = []
+
+# Files of the game core that are not part of this port: i_main.c has the
+# SDL main(), i_cdmus.c the SDL CD player, i_scale.c / i_videohr.c the
+# high resolution modes, and the net_*.c files are not shipped at all
+# (FEATURE_MULTIPLAYER is disabled in doomfeatures.h).
+src = Glob('*.c') + Glob('doom_lib/*.c')
+src = [f for f in src if f.name not in
+       ('i_main.c', 'i_cdmus.c', 'i_scale.c', 'i_videohr.c')]
+
+inc = [
+    cwd,
+    os.path.join(cwd, 'doom_lib'),
+]
+
+# Where the IWAD lives at run time.  It is passed as a plain token and
+# stringified by doom_lib/config.h: SCons eats the quotes of -DNAME="value"
+# on Windows, so the value must not be quoted here.
+wad_dir = GetDepend('LVGL_DOOM_WAD_DIR')
+if wad_dir:
+    wad_dir = wad_dir.strip('"')
+else:
+    wad_dir = '/sdcard/doom'
+
+if wad_dir.endswith('/'):
+    wad_dir = wad_dir.rstrip('/')
+
+CPPDEFINES = ['FILES_DIR_RAW=%s' % wad_dir]
+
+# Only images that keep the IWAD in rodata get the assets installed; when the
+# game data lives on the SD card there is nothing to pack.
+install = []
+assets = os.path.join(cwd, 'assets', 'doom')
+if os.path.isdir(assets) and wad_dir.startswith('/rodata'):
+    install = [('assets/doom/', wad_dir.lstrip('/'))]
+
+group = group + DefineGroup('LVGL-doom-demo', src, depend=['AIC_LVGL_DOOM_DEMO'],
+                            CPPPATH=inc, CPPDEFINES=CPPDEFINES, INSTALL=install)
+
+Return('group')

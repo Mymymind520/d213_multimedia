@@ -1,0 +1,2780 @@
+#include <unistd.h>
+#include <time.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "lvgl.h"
+#include "start_ui.h"
+
+
+#if LV_DEMO_MUSIC_LARGE
+#  define LV_DEMO_MUSIC_HANDLE_SIZE  40
+#else
+#  define LV_DEMO_MUSIC_HANDLE_SIZE  20
+#endif
+
+#define ACTIVE_TRACK_CNT    3
+#define INTRO_TIME          2000
+#define BAR_COLOR1          lv_color_hex(0xe9dbfc)
+#define BAR_COLOR2          lv_color_hex(0x6f8af6)
+#define BAR_COLOR3          lv_color_hex(0xffffff)
+#if LV_DEMO_MUSIC_LARGE
+    #define BAR_COLOR1_STOP     160
+    #define BAR_COLOR2_STOP     200
+#else
+    #define BAR_COLOR1_STOP     80
+    #define BAR_COLOR2_STOP     100
+#endif
+#define BAR_COLOR3_STOP     (2 * LV_HOR_RES / 3)
+#define BAR_CNT             20
+#define DEG_STEP            (180/BAR_CNT)
+#define BAND_CNT            4
+#define BAR_PER_BAND_CNT    (BAR_CNT / BAND_CNT)
+
+
+const char * _lv_demo_music_get_title(uint32_t track_id);
+const char * _lv_demo_music_get_artist(uint32_t track_id);
+const char * _lv_demo_music_get_genre(uint32_t track_id);
+uint32_t _lv_demo_music_get_track_length(uint32_t track_id);
+
+lv_obj_t * _lv_demo_music_main_create(lv_obj_t * parent);
+void _lv_demo_music_play(uint32_t id);
+void _lv_demo_music_resume(void);
+void _lv_demo_music_pause(void);
+void _lv_demo_music_album_next(bool next);
+
+lv_obj_t * _lv_demo_music_list_create(lv_obj_t * parent);
+void _lv_demo_music_list_button_check(uint32_t track_id, bool state);
+
+static lv_obj_t * add_list_button(lv_obj_t * parent, uint32_t track_id);
+static void btn_click_event_cb(lv_event_t * e);
+static void list_delete_event_cb(lv_event_t * e);
+
+static lv_obj_t * create_cont(lv_obj_t * parent);
+static void create_wave_images(lv_obj_t * parent);
+static lv_obj_t * create_title_box(lv_obj_t * parent);
+static lv_obj_t * create_icon_box(lv_obj_t * parent);
+static lv_obj_t * create_spectrum_obj(lv_obj_t * parent);
+static lv_obj_t * create_ctrl_box(lv_obj_t * parent);
+static lv_obj_t * create_handle(lv_obj_t * parent);
+
+static void spectrum_anim_cb(void * a, int32_t v);
+static void start_anim_cb(void * a, int32_t v);
+static void del_counter_timer_cb(lv_event_t * e);
+static void spectrum_draw_event_cb(lv_event_t * e);
+static lv_obj_t * album_image_create(lv_obj_t * parent);
+static void album_gesture_event_cb(lv_event_t * e);
+static void play_event_click_cb(lv_event_t * e);
+static void prev_click_event_cb(lv_event_t * e);
+static void next_click_event_cb(lv_event_t * e);
+static void timer_cb(lv_timer_t * t);
+static void track_load(uint32_t id);
+static void stop_start_anim(lv_timer_t * t);
+static void spectrum_end_cb(lv_anim_t * a);
+static void album_fade_anim_cb(void * var, int32_t v);
+static int32_t get_cos(int32_t deg, int32_t a);
+static int32_t get_sin(int32_t deg, int32_t a);
+
+typedef struct
+{
+    lv_obj_t * list;
+    lv_font_t * font_small;
+    lv_font_t * font_medium;
+    lv_style_t style_scrollbar;
+    lv_style_t style_btn;
+    lv_style_t style_button_pr;
+    lv_style_t style_button_chk;
+    lv_style_t style_button_dis;
+    lv_style_t style_title;
+    lv_style_t style_artist;
+    lv_style_t style_time;
+}app_music_ui_list;
+
+typedef struct
+{
+    lv_obj_t * main_cont;
+    lv_obj_t * spectrum_obj;
+    lv_obj_t * title_label;
+    lv_obj_t * artist_label;
+    lv_obj_t * genre_label;
+    lv_obj_t * time_obj;
+    lv_obj_t * album_image_obj;
+    lv_obj_t * slider_obj;
+    uint32_t spectrum_i;
+    uint32_t spectrum_i_pause;
+    uint32_t bar_ofs;
+    uint32_t spectrum_lane_ofs_start;
+    uint32_t bar_rot;
+    uint32_t time_act;
+    lv_timer_t  * stop_start_anim_timer;
+    lv_timer_t  * sec_counter_timer;
+    lv_font_t * font_small;
+    lv_font_t * font_large;
+    uint32_t track_id;
+    bool playing;
+    bool start_anim;
+    int32_t start_anim_values[40];
+    lv_obj_t * play_obj;
+    uint16_t (* spectrum)[4];
+    uint32_t spectrum_len;
+}app_music_ui_main;
+
+void app_music_ui_main_obj_init(app_music_ui_main * obj)
+{
+    obj->spectrum_i = 0;
+    obj->spectrum_i_pause = 0;
+    obj->bar_ofs = 0;
+    obj->spectrum_lane_ofs_start = 0;
+    obj->bar_rot = 0;
+}
+
+static const uint16_t rnd_array[30] = 
+{
+    994, 285, 553, 11, 792, 707, 966, 641, 852, 827, 
+    44, 352, 146, 581, 490, 80, 729, 58, 695, 940, 
+    724, 561, 124, 653, 27, 292, 557, 506, 382, 199
+};
+
+app_music_ui_list app_music_ui_list_obj;
+
+app_music_ui_main app_music_ui_main_obj;
+
+lv_obj_t * _lv_demo_music_list_create(lv_obj_t * parent)
+{
+    app_music_ui_list_obj.font_small = LV_FONT_DEFAULT;
+    app_music_ui_list_obj.font_medium = LV_FONT_DEFAULT;
+
+    app_music_ui_list_obj.font_small = &lv_font_montserrat_12;
+    app_music_ui_list_obj.font_medium = &lv_font_montserrat_16;
+
+    lv_style_init(&app_music_ui_list_obj.style_scrollbar);
+    lv_style_set_width(&app_music_ui_list_obj.style_scrollbar,  4);
+    lv_style_set_bg_opa(&app_music_ui_list_obj.style_scrollbar, LV_OPA_COVER);
+    lv_style_set_bg_color(&app_music_ui_list_obj.style_scrollbar, lv_color_hex3(0xeee));
+    lv_style_set_radius(&app_music_ui_list_obj.style_scrollbar, LV_RADIUS_CIRCLE);
+    lv_style_set_pad_right(&app_music_ui_list_obj.style_scrollbar, 4);
+
+    static const int32_t grid_cols[] = {LV_GRID_CONTENT, LV_GRID_FR(1), LV_GRID_CONTENT, LV_GRID_TEMPLATE_LAST};
+#if LV_DEMO_MUSIC_LARGE
+    static const int32_t grid_rows[] = {35,  30, LV_GRID_TEMPLATE_LAST};
+#else
+    static const int32_t grid_rows[] = {22,  17, LV_GRID_TEMPLATE_LAST};
+#endif
+    lv_style_init(&app_music_ui_list_obj.style_btn);
+    lv_style_set_bg_opa(&app_music_ui_list_obj.style_btn, LV_OPA_TRANSP);
+    lv_style_set_grid_column_dsc_array(&app_music_ui_list_obj.style_btn, grid_cols);
+    lv_style_set_grid_row_dsc_array(&app_music_ui_list_obj.style_btn, grid_rows);
+    lv_style_set_grid_row_align(&app_music_ui_list_obj.style_btn, LV_GRID_ALIGN_CENTER);
+    lv_style_set_layout(&app_music_ui_list_obj.style_btn, LV_LAYOUT_GRID);
+#if LV_DEMO_MUSIC_LARGE
+    lv_style_set_pad_right(&app_music_ui_list_obj.style_btn, 30);
+#else
+    lv_style_set_pad_right(&app_music_ui_list_obj.style_btn, 20);
+#endif
+    lv_style_init(&app_music_ui_list_obj.style_button_pr);
+    lv_style_set_bg_opa(&app_music_ui_list_obj.style_button_pr, LV_OPA_COVER);
+    lv_style_set_bg_color(&app_music_ui_list_obj.style_button_pr,  lv_color_hex(0x4c4965));
+
+    lv_style_init(&app_music_ui_list_obj.style_button_chk);
+    lv_style_set_bg_opa(&app_music_ui_list_obj.style_button_chk, LV_OPA_COVER);
+    lv_style_set_bg_color(&app_music_ui_list_obj.style_button_chk, lv_color_hex(0x4c4965));
+
+    lv_style_init(&app_music_ui_list_obj.style_button_dis);
+    lv_style_set_text_opa(&app_music_ui_list_obj.style_button_dis, LV_OPA_40);
+    lv_style_set_image_opa(&app_music_ui_list_obj.style_button_dis, LV_OPA_40);
+
+    lv_style_init(&app_music_ui_list_obj.style_title);
+    lv_style_set_text_font(&app_music_ui_list_obj.style_title, app_music_ui_list_obj.font_medium);
+    lv_style_set_text_color(&app_music_ui_list_obj.style_title, lv_color_hex(0xffffff));
+
+    lv_style_init(&app_music_ui_list_obj.style_artist);
+    lv_style_set_text_font(&app_music_ui_list_obj.style_artist, app_music_ui_list_obj.font_small);
+    lv_style_set_text_color(&app_music_ui_list_obj.style_artist, lv_color_hex(0xb1b0be));
+
+    lv_style_init(&app_music_ui_list_obj.style_time);
+    lv_style_set_text_font(&app_music_ui_list_obj.style_time, app_music_ui_list_obj.font_medium);
+    lv_style_set_text_color(&app_music_ui_list_obj.style_time, lv_color_hex(0xffffff));
+
+    /*Create an empty transparent container*/
+    app_music_ui_list_obj.list = lv_obj_create(parent);
+    lv_obj_add_event_cb(app_music_ui_list_obj.list, list_delete_event_cb, LV_EVENT_DELETE, NULL);
+    lv_obj_remove_style_all(app_music_ui_list_obj.list);
+    lv_obj_set_size(app_music_ui_list_obj.list, LV_HOR_RES, LV_VER_RES - LV_DEMO_MUSIC_HANDLE_SIZE);
+    lv_obj_set_y(app_music_ui_list_obj.list, LV_DEMO_MUSIC_HANDLE_SIZE);
+    lv_obj_add_style(app_music_ui_list_obj.list, &app_music_ui_list_obj.style_scrollbar, LV_PART_SCROLLBAR);
+    lv_obj_set_flex_flow(app_music_ui_list_obj.list, LV_FLEX_FLOW_COLUMN);
+
+    uint32_t track_id;
+    for(track_id = 0; _lv_demo_music_get_title(track_id); track_id++) {
+        add_list_button(app_music_ui_list_obj.list,  track_id);
+    }
+
+#if LV_DEMO_MUSIC_SQUARE || LV_DEMO_MUSIC_ROUND
+    lv_obj_set_scroll_snap_y(app_music_ui_list_obj.list, LV_SCROLL_SNAP_CENTER);
+#endif
+
+    _lv_demo_music_list_button_check(0, true);
+
+    return app_music_ui_list_obj.list;
+}
+
+void _lv_demo_music_list_button_check(uint32_t track_id, bool state)
+{
+    lv_obj_t * btn = lv_obj_get_child(app_music_ui_list_obj.list, track_id);
+    lv_obj_t * icon = lv_obj_get_child(btn, 0);
+
+    if(state) {
+        lv_obj_add_state(btn, LV_STATE_CHECKED);
+        lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/btn_list_pause.png");
+        lv_obj_scroll_to_view(btn, LV_ANIM_ON);
+    }
+    else {
+        lv_obj_remove_state(btn, LV_STATE_CHECKED);
+        lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/btn_list_play.png");
+    }
+}
+
+/**********************
+ *   STATIC FUNCTIONS
+ **********************/
+
+static lv_obj_t * add_list_button(lv_obj_t * parent, uint32_t track_id)
+{
+    uint32_t t = _lv_demo_music_get_track_length(track_id);
+    char time[32];
+    lv_snprintf(time, sizeof(time), "%"LV_PRIu32":%02"LV_PRIu32, t / 60, t % 60);
+    const char * title = _lv_demo_music_get_title(track_id);
+    const char * artist = _lv_demo_music_get_artist(track_id);
+
+    lv_obj_t * btn = lv_obj_create(parent);
+    lv_obj_remove_style_all(btn);
+#if LV_DEMO_MUSIC_LARGE
+    lv_obj_set_size(btn, lv_pct(100), 110);
+#else
+    lv_obj_set_size(btn, lv_pct(100), 60);
+#endif
+
+    lv_obj_add_style(btn, &app_music_ui_list_obj.style_btn, 0);
+    lv_obj_add_style(btn, &app_music_ui_list_obj.style_button_pr, LV_STATE_PRESSED);
+    lv_obj_add_style(btn, &app_music_ui_list_obj.style_button_chk, LV_STATE_CHECKED);
+    lv_obj_add_style(btn, &app_music_ui_list_obj.style_button_dis, LV_STATE_DISABLED);
+    lv_obj_add_event_cb(btn, btn_click_event_cb, LV_EVENT_CLICKED, NULL);
+
+    if(track_id >= 3) {
+        lv_obj_add_state(btn, LV_STATE_DISABLED);
+    }
+
+    lv_obj_t * icon = lv_image_create(btn);
+    lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/btn_list_play.png");
+    lv_obj_set_grid_cell(icon, LV_GRID_ALIGN_START, 0, 1, LV_GRID_ALIGN_CENTER, 0, 2);
+
+    lv_obj_t * title_label = lv_label_create(btn);
+    lv_label_set_text(title_label, title);
+    lv_obj_set_grid_cell(title_label, LV_GRID_ALIGN_START, 1, 1, LV_GRID_ALIGN_CENTER, 0, 1);
+    lv_obj_add_style(title_label, &app_music_ui_list_obj.style_title, 0);
+
+    lv_obj_t * artist_label = lv_label_create(btn);
+    lv_label_set_text(artist_label, artist);
+    lv_obj_add_style(artist_label, &app_music_ui_list_obj.style_artist, 0);
+    lv_obj_set_grid_cell(artist_label, LV_GRID_ALIGN_START, 1, 1, LV_GRID_ALIGN_CENTER, 1, 1);
+
+    lv_obj_t * time_label = lv_label_create(btn);
+    lv_label_set_text(time_label, time);
+    lv_obj_add_style(time_label, &app_music_ui_list_obj.style_time, 0);
+    lv_obj_set_grid_cell(time_label, LV_GRID_ALIGN_END, 2, 1, LV_GRID_ALIGN_CENTER, 0, 2);
+
+    lv_obj_t * border = lv_image_create(btn);
+    lv_image_set_src(border, "L:/rodata/lvgl_data/picture/app_music/list_border.png");
+    lv_obj_set_width(border, lv_pct(120));
+    lv_obj_align(border, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_add_flag(border, LV_OBJ_FLAG_IGNORE_LAYOUT);
+
+    return btn;
+}
+
+static void btn_click_event_cb(lv_event_t * e)
+{
+    lv_obj_t * btn = lv_event_get_target(e);
+
+    uint32_t idx = lv_obj_get_index(btn);
+
+    _lv_demo_music_play(idx);
+}
+
+static void list_delete_event_cb(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+
+    if(code == LV_EVENT_DELETE) {
+        lv_style_reset(&app_music_ui_list_obj.style_scrollbar);
+        lv_style_reset(&app_music_ui_list_obj.style_btn);
+        lv_style_reset(&app_music_ui_list_obj.style_button_pr);
+        lv_style_reset(&app_music_ui_list_obj.style_button_chk);
+        lv_style_reset(&app_music_ui_list_obj.style_button_dis);
+        lv_style_reset(&app_music_ui_list_obj.style_title);
+        lv_style_reset(&app_music_ui_list_obj.style_artist);
+        lv_style_reset(&app_music_ui_list_obj.style_time);
+    }
+}
+
+
+
+static void _image_set_scale_anim_cb(void * obj, int32_t scale)
+{
+    lv_image_set_scale((lv_obj_t *)obj, (uint16_t)scale);
+}
+
+static void _obj_set_x_anim_cb(void * obj, int32_t x)
+{
+    lv_obj_set_x((lv_obj_t *)obj, (int32_t)x);
+}
+
+lv_obj_t * _lv_demo_music_main_create(lv_obj_t * parent)
+{
+    app_music_ui_main_obj.font_small = LV_FONT_DEFAULT;
+    app_music_ui_main_obj.font_large = LV_FONT_DEFAULT;
+
+    app_music_ui_main_obj.font_small = &lv_font_montserrat_12;
+    app_music_ui_main_obj.font_large = &lv_font_montserrat_16;
+
+    /*Create the content of the music player*/
+    lv_obj_t * cont = create_cont(parent);
+
+    create_wave_images(cont);
+    lv_obj_t * title_box = create_title_box(cont);
+    lv_obj_t * icon_box = create_icon_box(cont);
+    lv_obj_t * ctrl_box = create_ctrl_box(cont);
+    app_music_ui_main_obj.spectrum_obj = create_spectrum_obj(cont);
+    lv_obj_t * handle_box = create_handle(cont);
+
+#if LV_DEMO_MUSIC_ROUND
+    lv_obj_set_style_pad_hor(cont, LV_HOR_RES / 6, 0);
+#endif
+
+    /*Arrange the content into a grid*/
+#if LV_DEMO_MUSIC_SQUARE || LV_DEMO_MUSIC_ROUND
+    static const int32_t grid_cols[] = {LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
+    static int32_t grid_rows[] = {LV_DEMO_MUSIC_HANDLE_SIZE,     /*Spacing*/
+                                  0,   /*Spectrum obj, set later*/
+                                  LV_GRID_CONTENT, /*Title box*/
+                                  LV_GRID_FR(3),   /*Spacer*/
+                                  LV_GRID_CONTENT, /*Icon box*/
+                                  LV_GRID_FR(3),   /*Spacer*/
+                                  LV_GRID_CONTENT, /*Control box*/
+                                  LV_GRID_FR(3),   /*Spacer*/
+                                  LV_GRID_CONTENT, /*Handle box*/
+                                  LV_DEMO_MUSIC_HANDLE_SIZE,     /*Spacing*/
+                                  LV_GRID_TEMPLATE_LAST
+                                 };
+
+    grid_rows[1] = LV_VER_RES;
+
+    lv_obj_set_grid_dsc_array(cont, grid_cols, grid_rows);
+    lv_obj_set_style_grid_row_align(cont, LV_GRID_ALIGN_SPACE_BETWEEN, 0);
+    lv_obj_set_grid_cell(spectrum_obj, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_CENTER, 1, 1);
+    lv_obj_set_grid_cell(title_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_ALIGN_CENTER, 2, 1);
+    lv_obj_set_grid_cell(icon_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_ALIGN_CENTER, 4, 1);
+    lv_obj_set_grid_cell(ctrl_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_ALIGN_CENTER, 6, 1);
+    lv_obj_set_grid_cell(handle_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_ALIGN_CENTER, 8, 1);
+#elif LV_DEMO_MUSIC_LANDSCAPE == 0
+    static const int32_t grid_cols[] = {LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
+    static const int32_t grid_rows[] = {LV_DEMO_MUSIC_HANDLE_SIZE,     /*Spacing*/
+                                        LV_GRID_FR(1),   /*Spacer*/
+                                        LV_GRID_CONTENT, /*Title box*/
+                                        LV_GRID_FR(3),   /*Spacer*/
+                                        LV_GRID_CONTENT, /*Icon box*/
+                                        LV_GRID_FR(3),   /*Spacer*/
+# if LV_DEMO_MUSIC_LARGE == 0
+                                        250,    /*Spectrum obj*/
+# else
+                                        480,   /*Spectrum obj*/
+# endif
+                                        LV_GRID_FR(3),   /*Spacer*/
+                                        LV_GRID_CONTENT, /*Control box*/
+                                        LV_GRID_FR(3),   /*Spacer*/
+                                        LV_GRID_CONTENT, /*Handle box*/
+                                        LV_GRID_FR(1),   /*Spacer*/
+                                        LV_DEMO_MUSIC_HANDLE_SIZE,     /*Spacing*/
+                                        LV_GRID_TEMPLATE_LAST
+                                       };
+
+    lv_obj_set_grid_dsc_array(cont, grid_cols, grid_rows);
+    lv_obj_set_style_grid_row_align(cont, LV_GRID_ALIGN_SPACE_BETWEEN, 0);
+    lv_obj_set_grid_cell(title_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_CENTER, 2, 1);
+    lv_obj_set_grid_cell(icon_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_CENTER, 4, 1);
+    lv_obj_set_grid_cell(app_music_ui_main_obj.spectrum_obj, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_CENTER, 6, 1);
+    lv_obj_set_grid_cell(ctrl_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_CENTER, 8, 1);
+    lv_obj_set_grid_cell(handle_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_CENTER, 10, 1);
+#else
+    /*Arrange the content into a grid*/
+    static const int32_t grid_cols[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
+    static const int32_t grid_rows[] = {LV_DEMO_MUSIC_HANDLE_SIZE,     /*Spacing*/
+                                        LV_GRID_FR(1),   /*Spacer*/
+                                        LV_GRID_CONTENT, /*Title box*/
+                                        LV_GRID_FR(1),   /*Spacer*/
+                                        LV_GRID_CONTENT, /*Icon box*/
+                                        LV_GRID_FR(3),   /*Spacer*/
+                                        LV_GRID_CONTENT, /*Control box*/
+                                        LV_GRID_FR(1),   /*Spacer*/
+                                        LV_GRID_CONTENT, /*Handle box*/
+                                        LV_GRID_FR(1),   /*Spacer*/
+                                        LV_DEMO_MUSIC_HANDLE_SIZE,     /*Spacing*/
+                                        LV_GRID_TEMPLATE_LAST
+                                       };
+
+    lv_obj_set_grid_dsc_array(cont, grid_cols, grid_rows);
+    lv_obj_set_style_grid_row_align(cont, LV_GRID_ALIGN_SPACE_BETWEEN, 0);
+    lv_obj_set_grid_cell(title_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_CENTER, 2, 1);
+    lv_obj_set_grid_cell(icon_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_CENTER, 4, 1);
+    lv_obj_set_grid_cell(ctrl_box, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_CENTER, 6, 1);
+    lv_obj_set_grid_cell(handle_box, LV_GRID_ALIGN_STRETCH, 0, 2, LV_GRID_ALIGN_CENTER, 8, 1);
+    lv_obj_set_grid_cell(spectrum_obj, LV_GRID_ALIGN_STRETCH, 1, 1, LV_GRID_ALIGN_CENTER, 1, 9);
+#endif
+
+    app_music_ui_main_obj.sec_counter_timer = lv_timer_create(timer_cb, 1000, NULL);
+    lv_timer_pause(app_music_ui_main_obj.sec_counter_timer);
+
+    /*Animate in the content after the intro time*/
+    lv_anim_t a;
+
+    app_music_ui_main_obj.start_anim = true;
+
+    app_music_ui_main_obj.stop_start_anim_timer = lv_timer_create(stop_start_anim, INTRO_TIME + 6000, NULL);
+    lv_timer_set_repeat_count(app_music_ui_main_obj.stop_start_anim_timer, 1);
+
+    lv_anim_init(&a);
+
+    uint32_t i;
+    lv_anim_set_exec_cb(&a, start_anim_cb);
+    for(i = 0; i < BAR_CNT; i++) {
+        lv_anim_set_values(&a, LV_HOR_RES, 5);
+        lv_anim_set_delay(&a, INTRO_TIME - 200 + rnd_array[i] % 200);
+        lv_anim_set_duration(&a, 2500 + rnd_array[i] % 500);
+        lv_anim_set_var(&a, &app_music_ui_main_obj.start_anim_values[i]);
+        lv_anim_start(&a);
+    }
+
+    lv_obj_fade_in(title_box, 1000, INTRO_TIME + 1000);
+    lv_obj_fade_in(icon_box, 1000, INTRO_TIME + 1000);
+    lv_obj_fade_in(ctrl_box, 1000, INTRO_TIME + 1000);
+    lv_obj_fade_in(handle_box, 1000, INTRO_TIME + 1000);
+    lv_obj_fade_in(app_music_ui_main_obj.album_image_obj, 800, INTRO_TIME + 1000);
+    lv_obj_fade_in(app_music_ui_main_obj.spectrum_obj, 0, INTRO_TIME);
+
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_var(&a, app_music_ui_main_obj.album_image_obj);
+    lv_anim_set_duration(&a, 1000);
+    lv_anim_set_delay(&a, INTRO_TIME + 1000);
+    lv_anim_set_values(&a, 1, LV_SCALE_NONE);
+    lv_anim_set_exec_cb(&a, _image_set_scale_anim_cb);
+    lv_anim_set_completed_cb(&a, NULL);
+    lv_anim_start(&a);
+
+    /* Create an intro from a logo + label */
+    LV_IMAGE_DECLARE(img_lv_demo_music_logo);
+    lv_obj_t * logo = lv_image_create(lv_screen_active());
+    lv_image_set_src(logo, &img_lv_demo_music_logo);
+    lv_obj_move_foreground(logo);
+
+    lv_obj_t * title = lv_label_create(lv_screen_active());
+    lv_label_set_text(title, "LVGL Demo\nMusic player");
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(title, app_music_ui_main_obj.font_large, 0);
+    lv_obj_set_style_text_line_space(title, 8, 0);
+    lv_obj_fade_out(title, 500, INTRO_TIME);
+    lv_obj_align_to(logo, app_music_ui_main_obj.spectrum_obj, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_align_to(title, logo, LV_ALIGN_OUT_LEFT_MID, -20, 0);
+
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
+    lv_anim_set_var(&a, logo);
+    lv_anim_set_duration(&a, 400);
+    lv_anim_set_delay(&a, INTRO_TIME + 800);
+    lv_anim_set_values(&a, LV_SCALE_NONE, 10);
+    lv_anim_set_completed_cb(&a, lv_obj_delete_anim_completed_cb);
+    lv_anim_start(&a);
+
+    lv_obj_update_layout(app_music_ui_main_obj.main_cont);
+
+    return app_music_ui_main_obj.main_cont;
+}
+
+void _lv_demo_music_album_next(bool next)
+{
+    uint32_t id = app_music_ui_main_obj.track_id;
+    if(next) {
+        id++;
+        if(id >= ACTIVE_TRACK_CNT) id = 0;
+    }
+    else {
+        if(id == 0) {
+            id = ACTIVE_TRACK_CNT - 1;
+        }
+        else {
+            id--;
+        }
+    }
+
+    if(app_music_ui_main_obj.playing) {
+        _lv_demo_music_play(id);
+    }
+    else {
+        track_load(id);
+    }
+}
+
+void _lv_demo_music_play(uint32_t id)
+{
+    track_load(id);
+
+    _lv_demo_music_resume();
+}
+
+void _lv_demo_music_resume(void)
+{
+    app_music_ui_main_obj.playing = true;
+    app_music_ui_main_obj.spectrum_i = app_music_ui_main_obj.spectrum_i_pause;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_values(&a, app_music_ui_main_obj.spectrum_i, app_music_ui_main_obj.spectrum_len - 1);
+    lv_anim_set_exec_cb(&a, spectrum_anim_cb);
+    lv_anim_set_var(&a, app_music_ui_main_obj.spectrum_obj);
+    lv_anim_set_duration(&a, ((app_music_ui_main_obj.spectrum_len - app_music_ui_main_obj.spectrum_i) * 1000) / 30);
+    lv_anim_set_playback_duration(&a, 0);
+    lv_anim_set_completed_cb(&a, spectrum_end_cb);
+    lv_anim_start(&a);
+
+    if(app_music_ui_main_obj.sec_counter_timer) lv_timer_resume(app_music_ui_main_obj.sec_counter_timer);
+    lv_slider_set_range(app_music_ui_main_obj.slider_obj, 0, _lv_demo_music_get_track_length(app_music_ui_main_obj.track_id));
+
+    lv_obj_add_state(app_music_ui_main_obj.play_obj, LV_STATE_CHECKED);
+
+}
+
+void _lv_demo_music_pause(void)
+{
+    app_music_ui_main_obj.playing = false;
+    app_music_ui_main_obj.spectrum_i_pause = app_music_ui_main_obj.spectrum_i;
+    app_music_ui_main_obj.spectrum_i = 0;
+    lv_anim_delete(app_music_ui_main_obj.spectrum_obj, spectrum_anim_cb);
+    lv_obj_invalidate(app_music_ui_main_obj.spectrum_obj);
+    lv_image_set_scale(app_music_ui_main_obj.album_image_obj, LV_SCALE_NONE);
+    if(app_music_ui_main_obj.sec_counter_timer) lv_timer_pause(app_music_ui_main_obj.sec_counter_timer);
+    lv_obj_remove_state(app_music_ui_main_obj.play_obj, LV_STATE_CHECKED);
+}
+
+/**********************
+ *   STATIC FUNCTIONS
+ **********************/
+
+static lv_obj_t * create_cont(lv_obj_t * parent)
+{
+    /*A transparent container in which the player section will be scrolled*/
+    app_music_ui_main_obj.main_cont = lv_obj_create(parent);
+    lv_obj_remove_flag(app_music_ui_main_obj.main_cont, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(app_music_ui_main_obj.main_cont, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_remove_style_all(app_music_ui_main_obj.main_cont);                            /*Make it transparent*/
+    lv_obj_set_size(app_music_ui_main_obj.main_cont, lv_pct(100), lv_pct(100));
+    lv_obj_set_scroll_snap_y(app_music_ui_main_obj.main_cont, LV_SCROLL_SNAP_CENTER);    /*Snap the children to the center*/
+
+    /*Create a container for the player*/
+    lv_obj_t * player = lv_obj_create(app_music_ui_main_obj.main_cont);
+    lv_obj_set_y(player, - LV_DEMO_MUSIC_HANDLE_SIZE);
+#if LV_DEMO_MUSIC_SQUARE || LV_DEMO_MUSIC_ROUND
+    lv_obj_set_size(player, LV_HOR_RES, 2 * LV_VER_RES + LV_DEMO_MUSIC_HANDLE_SIZE * 2);
+#else
+    lv_obj_set_size(player, LV_HOR_RES, LV_VER_RES + LV_DEMO_MUSIC_HANDLE_SIZE * 2);
+#endif
+    lv_obj_remove_flag(player, LV_OBJ_FLAG_SNAPPABLE);
+
+    lv_obj_set_style_bg_color(player, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_border_width(player, 0, 0);
+    lv_obj_set_style_pad_all(player, 0, 0);
+    lv_obj_set_scroll_dir(player, LV_DIR_VER);
+
+    /* Transparent placeholders below the player container
+     * It is used only to snap it to center.*/
+    lv_obj_t * placeholder1 = lv_obj_create(app_music_ui_main_obj.main_cont);
+    lv_obj_remove_style_all(placeholder1);
+    lv_obj_remove_flag(placeholder1, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t * placeholder2 = lv_obj_create(app_music_ui_main_obj.main_cont);
+    lv_obj_remove_style_all(placeholder2);
+    lv_obj_remove_flag(placeholder2, LV_OBJ_FLAG_CLICKABLE);
+
+#if LV_DEMO_MUSIC_SQUARE || LV_DEMO_MUSIC_ROUND
+    lv_obj_t * placeholder3 = lv_obj_create(app_music_ui_main_obj.main_cont);
+    lv_obj_remove_style_all(placeholder3);
+    lv_obj_remove_flag(placeholder3, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_set_size(placeholder1, lv_pct(100), LV_VER_RES);
+    lv_obj_set_y(placeholder1, 0);
+
+    lv_obj_set_size(placeholder2, lv_pct(100), LV_VER_RES);
+    lv_obj_set_y(placeholder2, LV_VER_RES);
+
+    lv_obj_set_size(placeholder3, lv_pct(100),  LV_VER_RES - 2 * LV_DEMO_MUSIC_HANDLE_SIZE);
+    lv_obj_set_y(placeholder3, 2 * LV_VER_RES + LV_DEMO_MUSIC_HANDLE_SIZE);
+#else
+    lv_obj_set_size(placeholder1, lv_pct(100), LV_VER_RES);
+    lv_obj_set_y(placeholder1, 0);
+
+    lv_obj_set_size(placeholder2, lv_pct(100),  LV_VER_RES - 2 * LV_DEMO_MUSIC_HANDLE_SIZE);
+    lv_obj_set_y(placeholder2, LV_VER_RES + LV_DEMO_MUSIC_HANDLE_SIZE);
+#endif
+
+    lv_obj_update_layout(app_music_ui_main_obj.main_cont);
+
+    return player;
+}
+
+static void create_wave_images(lv_obj_t * parent)
+{
+    lv_obj_t * wave_top = lv_image_create(parent);
+    lv_image_set_src(wave_top, "L:/rodata/lvgl_data/picture/app_music/wave_top.png");
+    lv_obj_set_width(wave_top, LV_HOR_RES);
+    lv_obj_align(wave_top, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_add_flag(wave_top, LV_OBJ_FLAG_IGNORE_LAYOUT);
+
+    lv_obj_t * wave_bottom = lv_image_create(parent);
+    lv_image_set_src(wave_bottom, "L:/rodata/lvgl_data/picture/app_music/wave_bottom.png");
+    lv_obj_set_width(wave_bottom, LV_HOR_RES);
+    lv_obj_align(wave_bottom, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_add_flag(wave_bottom, LV_OBJ_FLAG_IGNORE_LAYOUT);
+
+    lv_obj_t * wave_corner = lv_image_create(parent);
+    lv_image_set_src(wave_corner, "L:/rodata/lvgl_data/picture/app_music/corner_1.png");
+#if LV_DEMO_MUSIC_ROUND == 0
+    lv_obj_align(wave_corner, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+#else
+    lv_obj_align(wave_corner, LV_ALIGN_BOTTOM_LEFT, -LV_HOR_RES / 6, 0);
+#endif
+    lv_obj_add_flag(wave_corner, LV_OBJ_FLAG_IGNORE_LAYOUT);
+
+    wave_corner = lv_image_create(parent);
+    lv_image_set_src(wave_corner, "L:/rodata/lvgl_data/picture/app_music/corner_2.png");
+#if LV_DEMO_MUSIC_ROUND == 0
+    lv_obj_align(wave_corner, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+#else
+    lv_obj_align(wave_corner, LV_ALIGN_BOTTOM_RIGHT, LV_HOR_RES / 6, 0);
+#endif
+    lv_obj_add_flag(wave_corner, LV_OBJ_FLAG_IGNORE_LAYOUT);
+}
+
+static lv_obj_t * create_title_box(lv_obj_t * parent)
+{
+
+    /*Create the titles*/
+    lv_obj_t * cont = lv_obj_create(parent);
+    lv_obj_remove_style_all(cont);
+    lv_obj_set_height(cont, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(cont, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(cont, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    app_music_ui_main_obj.title_label = lv_label_create(cont);
+    lv_obj_set_style_text_font(app_music_ui_main_obj.title_label, app_music_ui_main_obj.font_large, 0);
+    lv_obj_set_style_text_color(app_music_ui_main_obj.title_label, lv_color_hex(0x504d6d), 0);
+    lv_label_set_text(app_music_ui_main_obj.title_label, _lv_demo_music_get_title(app_music_ui_main_obj.track_id));
+    lv_obj_set_height(app_music_ui_main_obj.title_label, lv_font_get_line_height(app_music_ui_main_obj.font_large) * 3 / 2);
+
+    app_music_ui_main_obj.artist_label = lv_label_create(cont);
+    lv_obj_set_style_text_font(app_music_ui_main_obj.artist_label, app_music_ui_main_obj.font_small, 0);
+    lv_obj_set_style_text_color(app_music_ui_main_obj.artist_label, lv_color_hex(0x504d6d), 0);
+    lv_label_set_text(app_music_ui_main_obj.artist_label, _lv_demo_music_get_artist(app_music_ui_main_obj.track_id));
+
+    app_music_ui_main_obj.genre_label = lv_label_create(cont);
+    lv_obj_set_style_text_font(app_music_ui_main_obj.genre_label, app_music_ui_main_obj.font_small, 0);
+    lv_obj_set_style_text_color(app_music_ui_main_obj.genre_label, lv_color_hex(0x8a86b8), 0);
+    lv_label_set_text(app_music_ui_main_obj.genre_label, _lv_demo_music_get_genre(app_music_ui_main_obj.track_id));
+
+    return cont;
+}
+
+static lv_obj_t * create_icon_box(lv_obj_t * parent)
+{
+
+    lv_obj_t * cont = lv_obj_create(parent);
+    lv_obj_remove_style_all(cont);
+    lv_obj_set_height(cont, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(cont, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(cont, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t * icon;
+    icon = lv_image_create(cont);
+    lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/icn_heart.png");
+    icon = lv_image_create(cont);
+    lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/icn_chart.png");
+    icon = lv_image_create(cont);
+    lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/icn_download.png");
+    icon = lv_image_create(cont);
+    lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/icn_chat.png");
+
+    return cont;
+}
+
+static lv_obj_t * create_spectrum_obj(lv_obj_t * parent)
+{
+    /*Create the spectrum visualizer*/
+    lv_obj_t * obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(obj);
+#if LV_DEMO_MUSIC_LARGE
+    lv_obj_set_height(obj, 500);
+#else
+    lv_obj_set_height(obj, 250);
+#endif
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(obj, spectrum_draw_event_cb, LV_EVENT_ALL, NULL);
+    lv_obj_refresh_ext_draw_size(obj);
+    app_music_ui_main_obj.album_image_obj = album_image_create(obj);
+    return obj;
+}
+
+static lv_obj_t * create_ctrl_box(lv_obj_t * parent)
+{
+    /*Create the control box*/
+    lv_obj_t * cont = lv_obj_create(parent);
+    lv_obj_remove_style_all(cont);
+    lv_obj_set_height(cont, LV_SIZE_CONTENT);
+#if LV_DEMO_MUSIC_LARGE
+    lv_obj_set_style_pad_bottom(cont, 17, 0);
+#else
+    lv_obj_set_style_pad_bottom(cont, 8, 0);
+#endif
+    static const int32_t grid_col[] = {LV_GRID_FR(2), LV_GRID_FR(3), LV_GRID_FR(5), LV_GRID_FR(5), LV_GRID_FR(5), LV_GRID_FR(3), LV_GRID_FR(2), LV_GRID_TEMPLATE_LAST};
+    static const int32_t grid_row[] = {LV_GRID_CONTENT, LV_GRID_CONTENT, LV_GRID_TEMPLATE_LAST};
+    lv_obj_set_grid_dsc_array(cont, grid_col, grid_row);
+
+    lv_obj_t * icon;
+    icon = lv_image_create(cont);
+    lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/btn_rnd.png");
+    lv_obj_set_grid_cell(icon, LV_GRID_ALIGN_START, 1, 1, LV_GRID_ALIGN_CENTER, 0, 1);
+
+    icon = lv_image_create(cont);
+    lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/btn_loop.png");
+    lv_obj_set_grid_cell(icon, LV_GRID_ALIGN_END, 5, 1, LV_GRID_ALIGN_CENTER, 0, 1);
+
+    icon = lv_image_create(cont);
+    lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/btn_prev.png");
+    lv_obj_set_grid_cell(icon, LV_GRID_ALIGN_CENTER, 2, 1, LV_GRID_ALIGN_CENTER, 0, 1);
+    lv_obj_add_event_cb(icon, prev_click_event_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+
+    app_music_ui_main_obj.play_obj = lv_imagebutton_create(cont);
+    lv_imagebutton_set_src(app_music_ui_main_obj.play_obj, LV_IMAGEBUTTON_STATE_RELEASED, NULL, "L:/rodata/lvgl_data/picture/app_music/btn_play.png", NULL);
+    lv_imagebutton_set_src(app_music_ui_main_obj.play_obj, LV_IMAGEBUTTON_STATE_CHECKED_RELEASED, NULL, "L:/rodata/lvgl_data/picture/app_music/btn_pause.png", NULL);
+    lv_obj_add_flag(app_music_ui_main_obj.play_obj, LV_OBJ_FLAG_CHECKABLE);
+    lv_obj_set_grid_cell(app_music_ui_main_obj.play_obj, LV_GRID_ALIGN_CENTER, 3, 1, LV_GRID_ALIGN_CENTER, 0, 1);
+
+    lv_obj_add_event_cb(app_music_ui_main_obj.play_obj, play_event_click_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(app_music_ui_main_obj.play_obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_width(app_music_ui_main_obj.play_obj, 141);
+
+    icon = lv_image_create(cont);
+    lv_image_set_src(icon, "L:/rodata/lvgl_data/picture/app_music/btn_next.png");
+    lv_obj_set_grid_cell(icon, LV_GRID_ALIGN_CENTER, 4, 1, LV_GRID_ALIGN_CENTER, 0, 1);
+    lv_obj_add_event_cb(icon, next_click_event_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+
+    app_music_ui_main_obj.slider_obj = lv_slider_create(cont);
+    lv_obj_set_style_anim_duration(app_music_ui_main_obj.slider_obj, 100, 0);
+    lv_obj_add_flag(app_music_ui_main_obj.slider_obj, LV_OBJ_FLAG_CLICKABLE); /*No input from the slider*/
+
+#if LV_DEMO_MUSIC_LARGE == 0
+    lv_obj_set_height(app_music_ui_main_obj.slider_obj, 3);
+#else
+    lv_obj_set_height(app_music_ui_main_obj.slider_obj, 6);
+#endif
+    lv_obj_set_grid_cell(app_music_ui_main_obj.slider_obj, LV_GRID_ALIGN_STRETCH, 1, 4, LV_GRID_ALIGN_CENTER, 1, 1);
+
+    lv_obj_set_style_bg_image_src(app_music_ui_main_obj.slider_obj, "L:/rodata/lvgl_data/picture/app_music/icn_slider.png", LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(app_music_ui_main_obj.slider_obj, LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(app_music_ui_main_obj.slider_obj, 20, LV_PART_KNOB);
+    lv_obj_set_style_bg_grad_dir(app_music_ui_main_obj.slider_obj, LV_GRAD_DIR_HOR, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(app_music_ui_main_obj.slider_obj, lv_color_hex(0x569af8), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_grad_color(app_music_ui_main_obj.slider_obj, lv_color_hex(0xa666f1), LV_PART_INDICATOR);
+    lv_obj_set_style_outline_width(app_music_ui_main_obj.slider_obj, 0, 0);
+    lv_obj_add_event_cb(app_music_ui_main_obj.slider_obj, del_counter_timer_cb, LV_EVENT_DELETE, NULL);
+
+    app_music_ui_main_obj.time_obj = lv_label_create(cont);
+    lv_obj_set_style_text_font(app_music_ui_main_obj.time_obj, app_music_ui_main_obj.font_small, 0);
+    lv_obj_set_style_text_color(app_music_ui_main_obj.time_obj, lv_color_hex(0x8a86b8), 0);
+    lv_label_set_text(app_music_ui_main_obj.time_obj, "0:00");
+    lv_obj_set_grid_cell(app_music_ui_main_obj.time_obj, LV_GRID_ALIGN_END, 5, 1, LV_GRID_ALIGN_CENTER, 1, 1);
+    lv_obj_add_event_cb(app_music_ui_main_obj.time_obj, del_counter_timer_cb, LV_EVENT_DELETE, NULL);
+
+    return cont;
+}
+
+static lv_obj_t * create_handle(lv_obj_t * parent)
+{
+    lv_obj_t * cont = lv_obj_create(parent);
+    lv_obj_remove_style_all(cont);
+
+    lv_obj_set_size(cont, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(cont, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(cont, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(cont, 8, 0);
+
+    /*A handle to scroll to the track list*/
+    lv_obj_t * handle_label = lv_label_create(cont);
+    lv_label_set_text(handle_label, "ALL TRACKS");
+    lv_obj_set_style_text_font(handle_label, app_music_ui_main_obj.font_small, 0);
+    lv_obj_set_style_text_color(handle_label, lv_color_hex(0x8a86b8), 0);
+
+    lv_obj_t * handle_rect = lv_obj_create(cont);
+#if LV_DEMO_MUSIC_LARGE
+    lv_obj_set_size(handle_rect, 40, 3);
+#else
+    lv_obj_set_size(handle_rect, 20, 2);
+#endif
+
+    lv_obj_set_style_bg_color(handle_rect, lv_color_hex(0x8a86b8), 0);
+    lv_obj_set_style_border_width(handle_rect, 0, 0);
+
+    return cont;
+}
+
+static void track_load(uint32_t id)
+{
+    app_music_ui_main_obj.spectrum_i = 0;
+    app_music_ui_main_obj.time_act = 0;
+    app_music_ui_main_obj.spectrum_i_pause = 0;
+    lv_slider_set_value(app_music_ui_main_obj.slider_obj, 0, LV_ANIM_OFF);
+    lv_label_set_text(app_music_ui_main_obj.time_obj, "0:00");
+
+    if(id == app_music_ui_main_obj.track_id) return;
+    bool next = false;
+    if((app_music_ui_main_obj.track_id + 1) % ACTIVE_TRACK_CNT == id) next = true;
+
+    _lv_demo_music_list_button_check(app_music_ui_main_obj.track_id, false);
+
+    app_music_ui_main_obj.track_id = id;
+
+    _lv_demo_music_list_button_check(id, true);
+
+    lv_label_set_text(app_music_ui_main_obj.title_label, _lv_demo_music_get_title(app_music_ui_main_obj.track_id));
+    lv_label_set_text(app_music_ui_main_obj.artist_label, _lv_demo_music_get_artist(app_music_ui_main_obj.track_id));
+    lv_label_set_text(app_music_ui_main_obj.genre_label, _lv_demo_music_get_genre(app_music_ui_main_obj.track_id));
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, app_music_ui_main_obj.album_image_obj);
+    lv_anim_set_values(&a, lv_obj_get_style_image_opa(app_music_ui_main_obj.album_image_obj, 0), LV_OPA_TRANSP);
+    lv_anim_set_exec_cb(&a, album_fade_anim_cb);
+    lv_anim_set_duration(&a, 500);
+    lv_anim_start(&a);
+
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, app_music_ui_main_obj.album_image_obj);
+    lv_anim_set_duration(&a, 500);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+#if LV_DEMO_MUSIC_LANDSCAPE
+    if(next) {
+        lv_anim_set_values(&a, 0, - LV_HOR_RES / 7);
+    }
+    else {
+        lv_anim_set_values(&a, 0, LV_HOR_RES / 7);
+    }
+#else
+    if(next) {
+        lv_anim_set_values(&a, 0, - LV_HOR_RES / 2);
+    }
+    else {
+        lv_anim_set_values(&a, 0, LV_HOR_RES / 2);
+    }
+#endif
+    lv_anim_set_exec_cb(&a, _obj_set_x_anim_cb);
+    lv_anim_set_completed_cb(&a, lv_obj_delete_anim_completed_cb);
+    lv_anim_start(&a);
+
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);
+    lv_anim_set_var(&a, app_music_ui_main_obj.album_image_obj);
+    lv_anim_set_duration(&a, 500);
+    lv_anim_set_values(&a, LV_SCALE_NONE, LV_SCALE_NONE / 2);
+    lv_anim_set_exec_cb(&a, _image_set_scale_anim_cb);
+    lv_anim_set_completed_cb(&a, NULL);
+    lv_anim_start(&a);
+
+    app_music_ui_main_obj.album_image_obj = album_image_create(app_music_ui_main_obj.spectrum_obj);
+
+    lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
+    lv_anim_set_var(&a, app_music_ui_main_obj.album_image_obj);
+    lv_anim_set_duration(&a, 500);
+    lv_anim_set_delay(&a, 100);
+    lv_anim_set_values(&a, LV_SCALE_NONE / 4, LV_SCALE_NONE);
+    lv_anim_set_exec_cb(&a, _image_set_scale_anim_cb);
+    lv_anim_set_completed_cb(&a, NULL);
+    lv_anim_start(&a);
+
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, app_music_ui_main_obj.album_image_obj);
+    lv_anim_set_values(&a, 0, LV_OPA_COVER);
+    lv_anim_set_exec_cb(&a, album_fade_anim_cb);
+    lv_anim_set_duration(&a, 500);
+    lv_anim_set_delay(&a, 100);
+    lv_anim_start(&a);
+}
+
+int32_t get_cos(int32_t deg, int32_t a)
+{
+    int32_t r = (lv_trigo_cos(deg) * a);
+
+    r += LV_TRIGO_SIN_MAX / 2;
+    return r >> LV_TRIGO_SHIFT;
+}
+
+int32_t get_sin(int32_t deg, int32_t a)
+{
+    int32_t r = lv_trigo_sin(deg) * a;
+
+    return (r + LV_TRIGO_SIN_MAX / 2) >> LV_TRIGO_SHIFT;
+
+}
+
+static void del_counter_timer_cb(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code == LV_EVENT_DELETE && app_music_ui_main_obj.sec_counter_timer) {
+        lv_timer_delete(app_music_ui_main_obj.sec_counter_timer);
+        app_music_ui_main_obj.sec_counter_timer = NULL;
+    }
+}
+
+static void spectrum_draw_event_cb(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+
+    if(code == LV_EVENT_REFR_EXT_DRAW_SIZE) {
+#if LV_DEMO_MUSIC_LANDSCAPE
+        lv_event_set_ext_draw_size(e, LV_HOR_RES);
+#else
+        lv_event_set_ext_draw_size(e, LV_VER_RES);
+#endif
+    }
+    else if(code == LV_EVENT_COVER_CHECK) {
+        lv_event_set_cover_res(e, LV_COVER_RES_NOT_COVER);
+    }
+    else if(code == LV_EVENT_DRAW_MAIN_BEGIN) {
+        lv_obj_t * obj = lv_event_get_target(e);
+        lv_layer_t * layer = lv_event_get_layer(e);
+
+        lv_opa_t opa = lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN);
+        if(opa < LV_OPA_MIN) return;
+
+        lv_point_t center;
+        center.x = obj->coords.x1 + lv_obj_get_width(obj) / 2;
+        center.y = obj->coords.y1 + lv_obj_get_height(obj) / 2;
+
+        lv_draw_triangle_dsc_t draw_dsc;
+        lv_draw_triangle_dsc_init(&draw_dsc);
+        draw_dsc.bg_opa = LV_OPA_COVER;
+
+        uint16_t r[64];
+        uint32_t i;
+
+        int32_t min_a = 5;
+#if LV_DEMO_MUSIC_LARGE == 0
+        int32_t r_in = 1;
+#else
+        int32_t r_in = 160;
+#endif
+        r_in = (r_in * lv_image_get_scale(app_music_ui_main_obj.album_image_obj)) >> 8;
+        for(i = 0; i < BAR_CNT; i++) r[i] = r_in + min_a + 77;
+
+        uint32_t s;
+        for(s = 0; s < 4; s++) {
+            uint32_t f;
+            uint32_t band_w = 0;    /*Real number of bars in this band.*/
+            switch(s) {
+                case 0:
+                    band_w = 20;
+                    break;
+                case 1:
+                    band_w = 8;
+                    break;
+                case 2:
+                    band_w = 4;
+                    break;
+                case 3:
+                    band_w = 2;
+                    break;
+            }
+
+            /* Add "side bars" with cosine characteristic.*/
+            for(f = 0; f < band_w; f++) {
+                uint32_t ampl_main = app_music_ui_main_obj.spectrum[app_music_ui_main_obj.spectrum_i][s];
+                int32_t ampl_mod = get_cos(f * 360 / band_w + 180, 180) + 180;
+                int32_t t = BAR_PER_BAND_CNT * s - band_w / 2 + f;
+                if(t < 0) t = BAR_CNT + t;
+                if(t >= BAR_CNT) t = t - BAR_CNT;
+                r[t] += (ampl_main * ampl_mod) >> 9;
+            }
+        }
+
+        const int32_t amax = 20;
+        int32_t animv = app_music_ui_main_obj.spectrum_i - app_music_ui_main_obj.spectrum_lane_ofs_start;
+        if(animv > amax) animv = amax;
+        for(i = 0; i < BAR_CNT; i++) {
+            uint32_t deg_space = 1;
+            uint32_t deg = i * DEG_STEP + 90;
+            uint32_t j = (i + app_music_ui_main_obj.bar_rot + rnd_array[app_music_ui_main_obj.bar_ofs % 10]) % BAR_CNT;
+            uint32_t k = (i + app_music_ui_main_obj.bar_rot + rnd_array[(app_music_ui_main_obj.bar_ofs + 1) % 10]) % BAR_CNT;
+
+            uint32_t v = (r[k] * animv + r[j] * (amax - animv)) / amax;
+            if(app_music_ui_main_obj.start_anim) {
+                v = r_in + app_music_ui_main_obj.start_anim_values[i];
+                deg_space = v >> 7;
+                if(deg_space < 1) deg_space = 1;
+            }
+
+            if(v < BAR_COLOR1_STOP) draw_dsc.bg_color = BAR_COLOR1;
+            else if(v > (uint32_t)BAR_COLOR3_STOP) draw_dsc.bg_color = BAR_COLOR3;
+            else if(v > BAR_COLOR2_STOP) draw_dsc.bg_color = lv_color_mix(BAR_COLOR3, BAR_COLOR2,
+                                                                              ((v - BAR_COLOR2_STOP) * 255) / (BAR_COLOR3_STOP - BAR_COLOR2_STOP));
+            else draw_dsc.bg_color = lv_color_mix(BAR_COLOR2, BAR_COLOR1,
+                                                      ((v - BAR_COLOR1_STOP) * 255) / (BAR_COLOR2_STOP - BAR_COLOR1_STOP));
+
+            uint32_t di = deg + deg_space;
+
+            int32_t x1_out = get_cos(di, v);
+            draw_dsc.p[0].x = center.x + x1_out;
+            draw_dsc.p[0].y = center.y + get_sin(di, v);
+
+            di += DEG_STEP - deg_space * 2;
+
+            int32_t x2_out = get_cos(di, v);
+            draw_dsc.p[1].x = center.x + x2_out;
+            draw_dsc.p[1].y = center.y + get_sin(di, v);
+
+            int32_t x2_in = get_cos(di, r_in);
+            draw_dsc.p[2].x = center.x + x2_in;
+            draw_dsc.p[2].y = center.y + get_sin(di, r_in);
+
+            lv_draw_triangle(layer, &draw_dsc);
+
+            draw_dsc.p[0].x = center.x - x1_out;
+            draw_dsc.p[1].x = center.x - x2_out;
+            draw_dsc.p[2].x = center.x - x2_in;
+            lv_draw_triangle(layer, &draw_dsc);
+        }
+    }
+    else if(code == LV_EVENT_DELETE) {
+        lv_anim_delete(NULL, start_anim_cb);
+        lv_anim_delete(NULL, spectrum_anim_cb);
+        if(app_music_ui_main_obj.start_anim && app_music_ui_main_obj.stop_start_anim_timer) 
+        lv_timer_delete(app_music_ui_main_obj.stop_start_anim_timer);
+    }
+}
+
+static void spectrum_anim_cb(void * a, int32_t v)
+{
+    lv_obj_t * obj = a;
+    if(app_music_ui_main_obj.start_anim) {
+        lv_obj_invalidate(obj);
+        return;
+    }
+
+    app_music_ui_main_obj.spectrum_i = v;
+    lv_obj_invalidate(obj);
+
+    static uint32_t bass_cnt = 0;
+    static int32_t last_bass = -1000;
+    static int32_t dir = 1;
+    if(app_music_ui_main_obj.spectrum[app_music_ui_main_obj.spectrum_i][0] > 12) {
+        if(app_music_ui_main_obj.spectrum_i - last_bass > 5) {
+            bass_cnt++;
+            last_bass = app_music_ui_main_obj.spectrum_i;
+            if(bass_cnt >= 2) {
+                bass_cnt = 0;
+                app_music_ui_main_obj.spectrum_lane_ofs_start = app_music_ui_main_obj.spectrum_i;
+                app_music_ui_main_obj.bar_ofs++;
+            }
+        }
+    }
+    if(app_music_ui_main_obj.spectrum[app_music_ui_main_obj.spectrum_i][0] < 4) app_music_ui_main_obj.bar_rot += dir;
+
+    lv_image_set_scale(app_music_ui_main_obj.album_image_obj, LV_SCALE_NONE + app_music_ui_main_obj.spectrum[app_music_ui_main_obj.spectrum_i][0]);
+}
+
+static void start_anim_cb(void * a, int32_t v)
+{
+    int32_t * av = a;
+    *av = v;
+    lv_obj_invalidate(app_music_ui_main_obj.spectrum_obj);
+}
+
+const uint16_t spectrum_1[][4] = {
+{ 0, 0, 0, 0, },
+{ 0, 9, 7, 8, },
+{ 5, 39, 24, 29, },
+{ 14, 44, 34, 45, },
+{ 16, 25, 32, 48, },
+{ 16, 18, 29, 44, },
+{ 15, 20, 26, 40, },
+{ 15, 19, 24, 37, },
+{ 14, 19, 27, 42, },
+{ 13, 17, 29, 39, },
+{ 12, 17, 24, 31, },
+{ 11, 17, 24, 29, },
+{ 9, 19, 22, 26, },
+{ 6, 19, 27, 35, },
+{ 4, 18, 28, 38, },
+{ 2, 17, 20, 26, },
+{ 1, 15, 16, 20, },
+{ 1, 27, 18, 18, },
+{ 8, 52, 22, 31, },
+{ 16, 44, 20, 39, },
+{ 16, 29, 15, 25, },
+{ 16, 28, 12, 14, },
+{ 16, 27, 17, 14, },
+{ 15, 23, 53, 36, },
+{ 12, 20, 69, 51, },
+{ 11, 19, 53, 47, },
+{ 11, 20, 47, 43, },
+{ 10, 19, 45, 43, },
+{ 8, 16, 41, 43, },
+{ 5, 15, 43, 46, },
+{ 3, 12, 38, 42, },
+{ 2, 12, 27, 36, },
+{ 1, 12, 21, 35, },
+{ 2, 34, 26, 34, },
+{ 12, 55, 30, 30, },
+{ 17, 38, 19, 18, },
+{ 16, 25, 13, 13, },
+{ 16, 21, 13, 11, },
+{ 16, 17, 18, 19, },
+{ 14, 18, 23, 40, },
+{ 14, 16, 28, 44, },
+{ 13, 17, 24, 35, },
+{ 12, 15, 17, 32, },
+{ 11, 14, 16, 27, },
+{ 8, 13, 16, 27, },
+{ 5, 12, 19, 28, },
+{ 3, 11, 21, 32, },
+{ 1, 16, 19, 29, },
+{ 0, 20, 16, 18, },
+{ 0, 20, 16, 29, },
+{ 0, 17, 21, 46, },
+{ 0, 13, 23, 41, },
+{ 0, 11, 21, 33, },
+{ 0, 11, 18, 31, },
+{ 2, 34, 25, 32, },
+{ 12, 52, 29, 36, },
+{ 17, 28, 24, 36, },
+{ 16, 19, 23, 33, },
+{ 16, 19, 22, 30, },
+{ 15, 19, 21, 31, },
+{ 15, 19, 24, 35, },
+{ 14, 20, 24, 35, },
+{ 13, 21, 19, 22, },
+{ 13, 21, 16, 15, },
+{ 11, 20, 25, 17, },
+{ 7, 21, 62, 42, },
+{ 4, 19, 72, 56, },
+{ 2, 15, 55, 49, },
+{ 1, 15, 49, 40, },
+{ 1, 17, 41, 31, },
+{ 1, 20, 36, 33, },
+{ 0, 19, 33, 36, },
+{ 1, 15, 30, 31, },
+{ 0, 17, 25, 22, },
+{ 0, 20, 19, 15, },
+{ 0, 20, 19, 14, },
+{ 0, 17, 23, 15, },
+{ 0, 15, 19, 14, },
+{ 0, 15, 15, 14, },
+{ 0, 12, 15, 18, },
+{ 0, 11, 15, 25, },
+{ 0, 12, 23, 43, },
+{ 0, 14, 26, 48, },
+{ 0, 12, 21, 36, },
+{ 0, 11, 18, 27, },
+{ 1, 21, 21, 25, },
+{ 8, 42, 28, 30, },
+{ 16, 34, 25, 29, },
+{ 16, 22, 20, 20, },
+{ 16, 22, 16, 14, },
+{ 17, 21, 14, 15, },
+{ 15, 16, 21, 33, },
+{ 13, 15, 29, 46, },
+{ 13, 16, 26, 37, },
+{ 13, 15, 22, 32, },
+{ 11, 14, 20, 30, },
+{ 8, 12, 24, 34, },
+{ 6, 15, 27, 40, },
+{ 3, 17, 23, 34, },
+{ 2, 16, 18, 28, },
+{ 0, 13, 17, 29, },
+{ 2, 31, 22, 26, },
+{ 12, 52, 27, 33, },
+{ 17, 34, 21, 35, },
+{ 16, 23, 15, 22, },
+{ 17, 20, 12, 17, },
+{ 16, 23, 29, 21, },
+{ 13, 22, 66, 39, },
+{ 12, 20, 67, 47, },
+{ 12, 21, 50, 40, },
+{ 11, 23, 44, 32, },
+{ 10, 23, 37, 31, },
+{ 7, 17, 34, 40, },
+{ 5, 14, 35, 49, },
+{ 3, 12, 29, 41, },
+{ 1, 12, 27, 37, },
+{ 0, 16, 26, 31, },
+{ 4, 40, 34, 32, },
+{ 14, 47, 30, 29, },
+{ 17, 25, 17, 21, },
+{ 16, 22, 13, 14, },
+{ 17, 20, 14, 14, },
+{ 15, 17, 20, 27, },
+{ 14, 15, 26, 44, },
+{ 13, 16, 27, 41, },
+{ 13, 16, 23, 29, },
+{ 12, 14, 21, 27, },
+{ 10, 14, 21, 28, },
+{ 7, 16, 24, 31, },
+{ 4, 12, 25, 32, },
+{ 2, 11, 21, 25, },
+{ 1, 10, 14, 14, },
+{ 0, 11, 14, 16, },
+{ 0, 13, 18, 35, },
+{ 0, 13, 22, 45, },
+{ 0, 11, 20, 37, },
+{ 0, 11, 16, 29, },
+{ 0, 14, 15, 22, },
+{ 5, 40, 25, 24, },
+{ 14, 44, 30, 37, },
+{ 15, 24, 27, 35, },
+{ 15, 15, 23, 31, },
+{ 16, 12, 19, 28, },
+{ 15, 13, 21, 31, },
+{ 14, 16, 24, 41, },
+{ 13, 16, 22, 39, },
+{ 13, 13, 20, 29, },
+{ 12, 15, 18, 19, },
+{ 9, 18, 34, 24, },
+{ 7, 18, 69, 49, },
+{ 4, 17, 68, 55, },
+{ 2, 16, 54, 51, },
+{ 1, 14, 51, 47, },
+{ 1, 13, 44, 46, },
+{ 0, 11, 35, 43, },
+{ 1, 11, 32, 40, },
+{ 1, 11, 29, 39, },
+{ 0, 9, 26, 34, },
+{ 0, 12, 26, 31, },
+{ 0, 13, 28, 31, },
+{ 0, 13, 27, 30, },
+{ 0, 12, 26, 28, },
+{ 0, 10, 25, 27, },
+{ 0, 11, 21, 26, },
+{ 0, 11, 21, 28, },
+{ 0, 13, 25, 40, },
+{ 0, 14, 25, 37, },
+{ 0, 13, 22, 33, },
+{ 0, 14, 18, 29, },
+{ 2, 30, 19, 26, },
+{ 11, 51, 28, 36, },
+{ 16, 32, 30, 39, },
+{ 15, 23, 28, 33, },
+{ 16, 19, 26, 29, },
+{ 16, 18, 24, 26, },
+{ 14, 20, 26, 32, },
+{ 14, 21, 29, 37, },
+{ 13, 22, 26, 28, },
+{ 12, 22, 20, 17, },
+{ 11, 23, 19, 16, },
+{ 8, 23, 28, 27, },
+{ 5, 18, 32, 40, },
+{ 3, 17, 27, 33, },
+{ 1, 15, 23, 20, },
+{ 0, 17, 20, 15, },
+{ 4, 41, 25, 25, },
+{ 14, 51, 26, 34, },
+{ 17, 32, 19, 26, },
+{ 16, 28, 12, 16, },
+{ 17, 25, 10, 11, },
+{ 16, 28, 39, 25, },
+{ 13, 24, 68, 47, },
+{ 11, 22, 61, 48, },
+{ 12, 20, 49, 44, },
+{ 11, 19, 48, 40, },
+{ 9, 17, 41, 41, },
+{ 7, 15, 39, 45, },
+{ 4, 14, 38, 45, },
+{ 3, 16, 29, 36, },
+{ 1, 15, 25, 33, },
+{ 1, 21, 24, 33, },
+{ 7, 46, 31, 31, },
+{ 16, 41, 25, 23, },
+{ 16, 23, 17, 16, },
+{ 16, 21, 13, 11, },
+{ 16, 18, 12, 11, },
+{ 15, 19, 18, 29, },
+{ 14, 17, 25, 53, },
+{ 13, 17, 24, 44, },
+{ 13, 16, 18, 32, },
+{ 12, 16, 15, 27, },
+{ 9, 15, 17, 29, },
+{ 6, 15, 20, 30, },
+{ 4, 13, 20, 31, },
+{ 2, 15, 18, 27, },
+{ 1, 16, 16, 16, },
+{ 0, 15, 17, 20, },
+{ 0, 15, 21, 39, },
+{ 0, 14, 25, 43, },
+{ 0, 12, 22, 34, },
+{ 0, 10, 18, 30, },
+{ 1, 20, 20, 28, },
+{ 8, 45, 29, 38, },
+{ 16, 40, 29, 40, },
+{ 16, 24, 27, 28, },
+{ 17, 20, 23, 20, },
+{ 17, 21, 21, 18, },
+{ 15, 23, 22, 25, },
+{ 14, 22, 24, 37, },
+{ 13, 23, 20, 28, },
+{ 13, 23, 16, 17, },
+{ 11, 21, 16, 15, },
+{ 9, 20, 47, 29, },
+{ 6, 19, 76, 49, },
+{ 3, 18, 64, 49, },
+{ 2, 19, 52, 46, },
+{ 1, 19, 50, 43, },
+{ 1, 18, 42, 41, },
+{ 0, 17, 37, 43, },
+{ 1, 14, 33, 42, },
+{ 1, 13, 26, 36, },
+{ 0, 13, 23, 31, },
+{ 0, 14, 23, 28, },
+{ 0, 17, 31, 32, },
+{ 0, 16, 28, 32, },
+{ 0, 13, 18, 25, },
+{ 0, 11, 13, 20, },
+{ 0, 11, 11, 19, },
+{ 0, 12, 17, 37, },
+{ 0, 14, 25, 50, },
+{ 0, 14, 23, 42, },
+{ 0, 12, 18, 34, },
+{ 0, 13, 20, 29, },
+{ 4, 37, 29, 28, },
+{ 14, 49, 30, 31, },
+{ 17, 28, 25, 29, },
+{ 16, 21, 18, 19, },
+{ 17, 20, 15, 14, },
+{ 16, 20, 16, 23, },
+{ 14, 18, 25, 43, },
+{ 13, 17, 28, 44, },
+{ 13, 17, 22, 28, },
+{ 12, 17, 21, 21, },
+{ 10, 19, 22, 18, },
+{ 7, 22, 26, 25, },
+{ 4, 19, 27, 35, },
+{ 2, 16, 22, 28, },
+{ 1, 17, 18, 19, },
+{ 1, 25, 18, 17, },
+{ 7, 46, 25, 28, },
+{ 16, 38, 24, 37, },
+{ 16, 20, 20, 29, },
+{ 17, 21, 14, 16, },
+{ 17, 22, 16, 13, },
+{ 15, 25, 51, 30, },
+{ 12, 20, 71, 48, },
+{ 12, 22, 57, 48, },
+{ 12, 22, 49, 39, },
+{ 11, 23, 44, 33, },
+{ 9, 20, 37, 32, },
+{ 6, 21, 39, 44, },
+{ 4, 17, 36, 46, },
+{ 2, 17, 28, 34, },
+{ 1, 20, 22, 21, },
+{ 2, 34, 21, 16, },
+{ 10, 58, 28, 16, },
+{ 17, 40, 20, 14, },
+{ 16, 25, 12, 11, },
+{ 17, 18, 14, 10, },
+{ 16, 17, 15, 14, },
+{ 15, 20, 25, 37, },
+{ 14, 21, 27, 47, },
+{ 13, 19, 22, 34, },
+{ 13, 17, 18, 25, },
+{ 11, 17, 15, 23, },
+{ 8, 19, 18, 22, },
+{ 6, 18, 19, 22, },
+{ 3, 15, 21, 23, },
+{ 1, 15, 21, 20, },
+{ 0, 12, 16, 14, },
+{ 0, 11, 19, 27, },
+{ 0, 15, 27, 44, },
+{ 0, 13, 27, 40, },
+{ 0, 10, 22, 30, },
+{ 0, 10, 18, 26, },
+{ 2, 28, 24, 26, },
+{ 11, 51, 30, 33, },
+{ 17, 30, 28, 40, },
+{ 16, 19, 23, 34, },
+{ 17, 18, 21, 25, },
+{ 16, 17, 23, 23, },
+{ 14, 14, 27, 31, },
+{ 14, 11, 26, 36, },
+{ 13, 17, 22, 27, },
+{ 12, 21, 19, 17, },
+{ 11, 20, 21, 15, },
+{ 8, 20, 57, 38, },
+{ 5, 20, 71, 54, },
+{ 3, 14, 57, 54, },
+{ 1, 13, 52, 44, },
+{ 0, 15, 50, 38, },
+{ 1, 16, 41, 33, },
+{ 0, 20, 31, 28, },
+{ 1, 18, 26, 22, },
+{ 0, 20, 22, 17, },
+{ 0, 20, 21, 16, },
+{ 0, 20, 23, 20, },
+{ 0, 23, 22, 25, },
+{ 0, 22, 21, 24, },
+{ 0, 22, 19, 21, },
+{ 0, 23, 17, 21, },
+{ 0, 23, 19, 28, },
+{ 0, 23, 29, 39, },
+{ 0, 17, 32, 43, },
+{ 0, 17, 25, 38, },
+{ 0, 20, 20, 26, },
+{ 1, 22, 19, 19, },
+{ 2, 28, 26, 19, },
+{ 2, 29, 35, 15, },
+{ 2, 28, 45, 14, },
+{ 8, 28, 51, 15, },
+{ 11, 27, 46, 14, },
+{ 12, 26, 37, 13, },
+{ 8, 27, 31, 12, },
+{ 5, 22, 24, 11, },
+{ 4, 13, 16, 10, },
+{ 4, 6, 13, 9, },
+{ 4, 5, 16, 11, },
+{ 4, 7, 24, 16, },
+{ 5, 8, 23, 19, },
+{ 5, 6, 20, 20, },
+{ 4, 5, 18, 19, },
+{ 3, 4, 16, 16, },
+{ 1, 3, 15, 15, },
+{ 0, 2, 15, 13, },
+{ 0, 1, 15, 11, },
+{ 0, 1, 13, 11, },
+{ 0, 1, 13, 12, },
+{ 0, 2, 18, 14, },
+{ 0, 3, 23, 16, },
+{ 0, 3, 21, 17, },
+{ 0, 3, 18, 15, },
+{ 0, 5, 17, 13, },
+{ 0, 5, 13, 9, },
+{ 0, 3, 7, 4, },
+{ 0, 1, 4, 2, },
+{ 0, 0, 3, 1, },
+{ 0, 0, 3, 1, },
+{ 0, 0, 7, 4, },
+{ 0, 0, 12, 8, },
+{ 0, 0, 12, 10, },
+{ 0, 0, 11, 10, },
+{ 0, 0, 11, 9, },
+{ 0, 1, 12, 9, },
+{ 0, 2, 19, 12, },
+{ 0, 3, 25, 15, },
+{ 0, 4, 22, 16, },
+{ 0, 5, 21, 14, },
+{ 0, 4, 18, 9, },
+{ 0, 4, 19, 11, },
+{ 0, 5, 23, 16, },
+{ 0, 5, 22, 14, },
+{ 0, 4, 19, 12, },
+{ 0, 5, 18, 12, },
+{ 0, 4, 23, 13, },
+{ 0, 5, 28, 15, },
+{ 0, 4, 27, 17, },
+{ 0, 3, 22, 17, },
+{ 0, 3, 21, 16, },
+{ 0, 3, 16, 11, },
+{ 0, 2, 8, 5, },
+{ 0, 0, 5, 3, },
+{ 0, 0, 3, 1, },
+{ 0, 0, 2, 1, },
+{ 0, 1, 7, 4, },
+{ 0, 2, 16, 10, },
+{ 0, 3, 19, 14, },
+{ 0, 3, 16, 13, },
+{ 0, 3, 16, 14, },
+{ 0, 2, 15, 13, },
+{ 0, 2, 15, 13, },
+{ 0, 3, 13, 12, },
+{ 0, 3, 7, 5, },
+{ 0, 1, 2, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 2, 1, },
+{ 0, 1, 11, 7, },
+{ 0, 3, 21, 15, },
+{ 0, 4, 21, 17, },
+{ 0, 4, 18, 15, },
+{ 0, 4, 19, 15, },
+{ 0, 4, 21, 13, },
+{ 0, 4, 24, 17, },
+{ 0, 4, 27, 24, },
+{ 0, 3, 23, 22, },
+{ 0, 3, 20, 17, },
+{ 0, 4, 18, 16, },
+{ 0, 6, 13, 10, },
+{ 0, 5, 5, 3, },
+{ 0, 1, 2, 1, },
+{ 0, 0, 2, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+};
+
+const uint16_t spectrum_2[][4] = {
+{ 0, 0, 0, 0, },
+{ 0, 9, 7, 8, },
+{ 5, 39, 24, 29, },
+{ 14, 44, 34, 45, },
+{ 16, 25, 32, 48, },
+{ 16, 18, 29, 44, },
+{ 15, 20, 26, 40, },
+{ 15, 19, 24, 37, },
+{ 14, 19, 27, 42, },
+{ 13, 17, 29, 39, },
+{ 12, 17, 24, 31, },
+{ 11, 17, 24, 29, },
+{ 9, 19, 22, 26, },
+{ 6, 19, 27, 35, },
+{ 4, 18, 28, 38, },
+{ 2, 17, 20, 26, },
+{ 1, 15, 16, 20, },
+{ 1, 27, 18, 18, },
+{ 8, 52, 22, 31, },
+{ 16, 44, 20, 39, },
+{ 16, 29, 15, 25, },
+{ 16, 28, 12, 14, },
+{ 16, 27, 17, 14, },
+{ 15, 23, 53, 36, },
+{ 12, 20, 69, 51, },
+{ 11, 19, 53, 47, },
+{ 11, 20, 47, 43, },
+{ 10, 19, 45, 43, },
+{ 8, 16, 41, 43, },
+{ 5, 15, 43, 46, },
+{ 3, 12, 38, 42, },
+{ 2, 12, 27, 36, },
+{ 1, 12, 21, 35, },
+{ 2, 34, 26, 34, },
+{ 12, 55, 30, 30, },
+{ 17, 38, 19, 18, },
+{ 16, 25, 13, 13, },
+{ 16, 21, 13, 11, },
+{ 16, 17, 18, 19, },
+{ 14, 18, 23, 40, },
+{ 14, 16, 28, 44, },
+{ 13, 17, 24, 35, },
+{ 12, 15, 17, 32, },
+{ 11, 14, 16, 27, },
+{ 8, 13, 16, 27, },
+{ 5, 12, 19, 28, },
+{ 3, 11, 21, 32, },
+{ 1, 16, 19, 29, },
+{ 0, 20, 16, 18, },
+{ 0, 20, 16, 29, },
+{ 0, 17, 21, 46, },
+{ 0, 13, 23, 41, },
+{ 0, 11, 21, 33, },
+{ 0, 11, 18, 31, },
+{ 2, 34, 25, 32, },
+{ 12, 52, 29, 36, },
+{ 17, 28, 24, 36, },
+{ 16, 19, 23, 33, },
+{ 16, 19, 22, 30, },
+{ 15, 19, 21, 31, },
+{ 15, 19, 24, 35, },
+{ 14, 20, 24, 35, },
+{ 13, 21, 19, 22, },
+{ 13, 21, 16, 15, },
+{ 11, 20, 25, 17, },
+{ 7, 21, 62, 42, },
+{ 4, 19, 72, 56, },
+{ 2, 15, 55, 49, },
+{ 1, 15, 49, 40, },
+{ 1, 17, 41, 31, },
+{ 1, 20, 36, 33, },
+{ 0, 19, 33, 36, },
+{ 1, 15, 30, 31, },
+{ 0, 17, 25, 22, },
+{ 0, 20, 19, 15, },
+{ 0, 20, 19, 14, },
+{ 0, 17, 23, 15, },
+{ 0, 15, 19, 14, },
+{ 0, 15, 15, 14, },
+{ 0, 12, 15, 18, },
+{ 0, 11, 15, 25, },
+{ 0, 12, 23, 43, },
+{ 0, 14, 26, 48, },
+{ 0, 12, 21, 36, },
+{ 0, 11, 18, 27, },
+{ 1, 21, 21, 25, },
+{ 8, 42, 28, 30, },
+{ 16, 34, 25, 29, },
+{ 16, 22, 20, 20, },
+{ 16, 22, 16, 14, },
+{ 17, 21, 14, 15, },
+{ 15, 16, 21, 33, },
+{ 13, 15, 29, 46, },
+{ 13, 16, 26, 37, },
+{ 13, 15, 22, 32, },
+{ 11, 14, 20, 30, },
+{ 8, 12, 24, 34, },
+{ 6, 15, 27, 40, },
+{ 3, 17, 23, 34, },
+{ 2, 16, 18, 28, },
+{ 0, 13, 17, 29, },
+{ 2, 31, 22, 26, },
+{ 12, 52, 27, 33, },
+{ 17, 34, 21, 35, },
+{ 16, 23, 15, 22, },
+{ 17, 20, 12, 17, },
+{ 16, 23, 29, 21, },
+{ 13, 22, 66, 39, },
+{ 12, 20, 67, 47, },
+{ 12, 21, 50, 40, },
+{ 11, 23, 44, 32, },
+{ 10, 23, 37, 31, },
+{ 7, 17, 34, 40, },
+{ 5, 14, 35, 49, },
+{ 3, 12, 29, 41, },
+{ 1, 12, 27, 37, },
+{ 0, 16, 26, 31, },
+{ 4, 40, 34, 32, },
+{ 14, 47, 30, 29, },
+{ 17, 25, 17, 21, },
+{ 16, 22, 13, 14, },
+{ 17, 20, 14, 14, },
+{ 15, 17, 20, 27, },
+{ 14, 15, 26, 44, },
+{ 13, 16, 27, 41, },
+{ 13, 16, 23, 29, },
+{ 12, 14, 21, 27, },
+{ 10, 14, 21, 28, },
+{ 7, 16, 24, 31, },
+{ 4, 12, 25, 32, },
+{ 2, 11, 21, 25, },
+{ 1, 10, 14, 14, },
+{ 0, 11, 14, 16, },
+{ 0, 13, 18, 35, },
+{ 0, 13, 22, 45, },
+{ 0, 11, 20, 37, },
+{ 0, 11, 16, 29, },
+{ 0, 14, 15, 22, },
+{ 5, 40, 25, 24, },
+{ 14, 44, 30, 37, },
+{ 15, 24, 27, 35, },
+{ 15, 15, 23, 31, },
+{ 16, 12, 19, 28, },
+{ 15, 13, 21, 31, },
+{ 14, 16, 24, 41, },
+{ 13, 16, 22, 39, },
+{ 13, 13, 20, 29, },
+{ 12, 15, 18, 19, },
+{ 9, 18, 34, 24, },
+{ 7, 18, 69, 49, },
+{ 4, 17, 68, 55, },
+{ 2, 16, 54, 51, },
+{ 1, 14, 51, 47, },
+{ 1, 13, 44, 46, },
+{ 0, 11, 35, 43, },
+{ 1, 11, 32, 40, },
+{ 1, 11, 29, 39, },
+{ 0, 9, 26, 34, },
+{ 0, 12, 26, 31, },
+{ 0, 13, 28, 31, },
+{ 0, 13, 27, 30, },
+{ 0, 12, 26, 28, },
+{ 0, 10, 25, 27, },
+{ 0, 11, 21, 26, },
+{ 0, 11, 21, 28, },
+{ 0, 13, 25, 40, },
+{ 0, 14, 25, 37, },
+{ 0, 13, 22, 33, },
+{ 0, 14, 18, 29, },
+{ 2, 30, 19, 26, },
+{ 11, 51, 28, 36, },
+{ 16, 32, 30, 39, },
+{ 15, 23, 28, 33, },
+{ 16, 19, 26, 29, },
+{ 16, 18, 24, 26, },
+{ 14, 20, 26, 32, },
+{ 14, 21, 29, 37, },
+{ 13, 22, 26, 28, },
+{ 12, 22, 20, 17, },
+{ 11, 23, 19, 16, },
+{ 8, 23, 28, 27, },
+{ 5, 18, 32, 40, },
+{ 3, 17, 27, 33, },
+{ 1, 15, 23, 20, },
+{ 0, 17, 20, 15, },
+{ 4, 41, 25, 25, },
+{ 14, 51, 26, 34, },
+{ 17, 32, 19, 26, },
+{ 16, 28, 12, 16, },
+{ 17, 25, 10, 11, },
+{ 16, 28, 39, 25, },
+{ 13, 24, 68, 47, },
+{ 11, 22, 61, 48, },
+{ 12, 20, 49, 44, },
+{ 11, 19, 48, 40, },
+{ 9, 17, 41, 41, },
+{ 7, 15, 39, 45, },
+{ 4, 14, 38, 45, },
+{ 3, 16, 29, 36, },
+{ 1, 15, 25, 33, },
+{ 1, 21, 24, 33, },
+{ 7, 46, 31, 31, },
+{ 16, 41, 25, 23, },
+{ 16, 23, 17, 16, },
+{ 16, 21, 13, 11, },
+{ 16, 18, 12, 11, },
+{ 15, 19, 18, 29, },
+{ 14, 17, 25, 53, },
+{ 13, 17, 24, 44, },
+{ 13, 16, 18, 32, },
+{ 12, 16, 15, 27, },
+{ 9, 15, 17, 29, },
+{ 6, 15, 20, 30, },
+{ 4, 13, 20, 31, },
+{ 2, 15, 18, 27, },
+{ 1, 16, 16, 16, },
+{ 0, 15, 17, 20, },
+{ 0, 15, 21, 39, },
+{ 0, 14, 25, 43, },
+{ 0, 12, 22, 34, },
+{ 0, 10, 18, 30, },
+{ 1, 20, 20, 28, },
+{ 8, 45, 29, 38, },
+{ 16, 40, 29, 40, },
+{ 16, 24, 27, 28, },
+{ 17, 20, 23, 20, },
+{ 17, 21, 21, 18, },
+{ 15, 23, 22, 25, },
+{ 14, 22, 24, 37, },
+{ 13, 23, 20, 28, },
+{ 13, 23, 16, 17, },
+{ 11, 21, 16, 15, },
+{ 9, 20, 47, 29, },
+{ 6, 19, 76, 49, },
+{ 3, 18, 64, 49, },
+{ 2, 19, 52, 46, },
+{ 1, 19, 50, 43, },
+{ 1, 18, 42, 41, },
+{ 0, 17, 37, 43, },
+{ 1, 14, 33, 42, },
+{ 1, 13, 26, 36, },
+{ 0, 13, 23, 31, },
+{ 0, 14, 23, 28, },
+{ 0, 17, 31, 32, },
+{ 0, 16, 28, 32, },
+{ 0, 13, 18, 25, },
+{ 0, 11, 13, 20, },
+{ 0, 11, 11, 19, },
+{ 0, 12, 17, 37, },
+{ 0, 14, 25, 50, },
+{ 0, 14, 23, 42, },
+{ 0, 12, 18, 34, },
+{ 0, 13, 20, 29, },
+{ 4, 37, 29, 28, },
+{ 14, 49, 30, 31, },
+{ 17, 28, 25, 29, },
+{ 16, 21, 18, 19, },
+{ 17, 20, 15, 14, },
+{ 16, 20, 16, 23, },
+{ 14, 18, 25, 43, },
+{ 13, 17, 28, 44, },
+{ 13, 17, 22, 28, },
+{ 12, 17, 21, 21, },
+{ 10, 19, 22, 18, },
+{ 7, 22, 26, 25, },
+{ 4, 19, 27, 35, },
+{ 2, 16, 22, 28, },
+{ 1, 17, 18, 19, },
+{ 1, 25, 18, 17, },
+{ 7, 46, 25, 28, },
+{ 16, 38, 24, 37, },
+{ 16, 20, 20, 29, },
+{ 17, 21, 14, 16, },
+{ 17, 22, 16, 13, },
+{ 15, 25, 51, 30, },
+{ 12, 20, 71, 48, },
+{ 12, 22, 57, 48, },
+{ 12, 22, 49, 39, },
+{ 11, 23, 44, 33, },
+{ 9, 20, 37, 32, },
+{ 6, 21, 39, 44, },
+{ 4, 17, 36, 46, },
+{ 2, 17, 28, 34, },
+{ 1, 20, 22, 21, },
+{ 2, 34, 21, 16, },
+{ 10, 58, 28, 16, },
+{ 17, 40, 20, 14, },
+{ 16, 25, 12, 11, },
+{ 17, 18, 14, 10, },
+{ 16, 17, 15, 14, },
+{ 15, 20, 25, 37, },
+{ 14, 21, 27, 47, },
+{ 13, 19, 22, 34, },
+{ 13, 17, 18, 25, },
+{ 11, 17, 15, 23, },
+{ 8, 19, 18, 22, },
+{ 6, 18, 19, 22, },
+{ 3, 15, 21, 23, },
+{ 1, 15, 21, 20, },
+{ 0, 12, 16, 14, },
+{ 0, 11, 19, 27, },
+{ 0, 15, 27, 44, },
+{ 0, 13, 27, 40, },
+{ 0, 10, 22, 30, },
+{ 0, 10, 18, 26, },
+{ 2, 28, 24, 26, },
+{ 11, 51, 30, 33, },
+{ 17, 30, 28, 40, },
+{ 16, 19, 23, 34, },
+{ 17, 18, 21, 25, },
+{ 16, 17, 23, 23, },
+{ 14, 14, 27, 31, },
+{ 14, 11, 26, 36, },
+{ 13, 17, 22, 27, },
+{ 12, 21, 19, 17, },
+{ 11, 20, 21, 15, },
+{ 8, 20, 57, 38, },
+{ 5, 20, 71, 54, },
+{ 3, 14, 57, 54, },
+{ 1, 13, 52, 44, },
+{ 0, 15, 50, 38, },
+{ 1, 16, 41, 33, },
+{ 0, 20, 31, 28, },
+{ 1, 18, 26, 22, },
+{ 0, 20, 22, 17, },
+{ 0, 20, 21, 16, },
+{ 0, 20, 23, 20, },
+{ 0, 23, 22, 25, },
+{ 0, 22, 21, 24, },
+{ 0, 22, 19, 21, },
+{ 0, 23, 17, 21, },
+{ 0, 23, 19, 28, },
+{ 0, 23, 29, 39, },
+{ 0, 17, 32, 43, },
+{ 0, 17, 25, 38, },
+{ 0, 20, 20, 26, },
+{ 1, 22, 19, 19, },
+{ 2, 28, 26, 19, },
+{ 2, 29, 35, 15, },
+{ 2, 28, 45, 14, },
+{ 8, 28, 51, 15, },
+{ 11, 27, 46, 14, },
+{ 12, 26, 37, 13, },
+{ 8, 27, 31, 12, },
+{ 5, 22, 24, 11, },
+{ 4, 13, 16, 10, },
+{ 4, 6, 13, 9, },
+{ 4, 5, 16, 11, },
+{ 4, 7, 24, 16, },
+{ 5, 8, 23, 19, },
+{ 5, 6, 20, 20, },
+{ 4, 5, 18, 19, },
+{ 3, 4, 16, 16, },
+{ 1, 3, 15, 15, },
+{ 0, 2, 15, 13, },
+{ 0, 1, 15, 11, },
+{ 0, 1, 13, 11, },
+{ 0, 1, 13, 12, },
+{ 0, 2, 18, 14, },
+{ 0, 3, 23, 16, },
+{ 0, 3, 21, 17, },
+{ 0, 3, 18, 15, },
+{ 0, 5, 17, 13, },
+{ 0, 5, 13, 9, },
+{ 0, 3, 7, 4, },
+{ 0, 1, 4, 2, },
+{ 0, 0, 3, 1, },
+{ 0, 0, 3, 1, },
+{ 0, 0, 7, 4, },
+{ 0, 0, 12, 8, },
+{ 0, 0, 12, 10, },
+{ 0, 0, 11, 10, },
+{ 0, 0, 11, 9, },
+{ 0, 1, 12, 9, },
+{ 0, 2, 19, 12, },
+{ 0, 3, 25, 15, },
+{ 0, 4, 22, 16, },
+{ 0, 5, 21, 14, },
+{ 0, 4, 18, 9, },
+{ 0, 4, 19, 11, },
+{ 0, 5, 23, 16, },
+{ 0, 5, 22, 14, },
+{ 0, 4, 19, 12, },
+{ 0, 5, 18, 12, },
+{ 0, 4, 23, 13, },
+{ 0, 5, 28, 15, },
+{ 0, 4, 27, 17, },
+{ 0, 3, 22, 17, },
+{ 0, 3, 21, 16, },
+{ 0, 3, 16, 11, },
+{ 0, 2, 8, 5, },
+{ 0, 0, 5, 3, },
+{ 0, 0, 3, 1, },
+{ 0, 0, 2, 1, },
+{ 0, 1, 7, 4, },
+{ 0, 2, 16, 10, },
+{ 0, 3, 19, 14, },
+{ 0, 3, 16, 13, },
+{ 0, 3, 16, 14, },
+{ 0, 2, 15, 13, },
+{ 0, 2, 15, 13, },
+{ 0, 3, 13, 12, },
+{ 0, 3, 7, 5, },
+{ 0, 1, 2, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 2, 1, },
+{ 0, 1, 11, 7, },
+{ 0, 3, 21, 15, },
+{ 0, 4, 21, 17, },
+{ 0, 4, 18, 15, },
+{ 0, 4, 19, 15, },
+{ 0, 4, 21, 13, },
+{ 0, 4, 24, 17, },
+{ 0, 4, 27, 24, },
+{ 0, 3, 23, 22, },
+{ 0, 3, 20, 17, },
+{ 0, 4, 18, 16, },
+{ 0, 6, 13, 10, },
+{ 0, 5, 5, 3, },
+{ 0, 1, 2, 1, },
+{ 0, 0, 2, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+};
+const uint16_t spectrum_3[][4] = {
+{ 0, 0, 0, 0, },
+{ 0, 9, 7, 8, },
+{ 5, 39, 24, 29, },
+{ 14, 44, 34, 45, },
+{ 16, 25, 32, 48, },
+{ 16, 18, 29, 44, },
+{ 15, 20, 26, 40, },
+{ 15, 19, 24, 37, },
+{ 14, 19, 27, 42, },
+{ 13, 17, 29, 39, },
+{ 12, 17, 24, 31, },
+{ 11, 17, 24, 29, },
+{ 9, 19, 22, 26, },
+{ 6, 19, 27, 35, },
+{ 4, 18, 28, 38, },
+{ 2, 17, 20, 26, },
+{ 1, 15, 16, 20, },
+{ 1, 27, 18, 18, },
+{ 8, 52, 22, 31, },
+{ 16, 44, 20, 39, },
+{ 16, 29, 15, 25, },
+{ 16, 28, 12, 14, },
+{ 16, 27, 17, 14, },
+{ 15, 23, 53, 36, },
+{ 12, 20, 69, 51, },
+{ 11, 19, 53, 47, },
+{ 11, 20, 47, 43, },
+{ 10, 19, 45, 43, },
+{ 8, 16, 41, 43, },
+{ 5, 15, 43, 46, },
+{ 3, 12, 38, 42, },
+{ 2, 12, 27, 36, },
+{ 1, 12, 21, 35, },
+{ 2, 34, 26, 34, },
+{ 12, 55, 30, 30, },
+{ 17, 38, 19, 18, },
+{ 16, 25, 13, 13, },
+{ 16, 21, 13, 11, },
+{ 16, 17, 18, 19, },
+{ 14, 18, 23, 40, },
+{ 14, 16, 28, 44, },
+{ 13, 17, 24, 35, },
+{ 12, 15, 17, 32, },
+{ 11, 14, 16, 27, },
+{ 8, 13, 16, 27, },
+{ 5, 12, 19, 28, },
+{ 3, 11, 21, 32, },
+{ 1, 16, 19, 29, },
+{ 0, 20, 16, 18, },
+{ 0, 20, 16, 29, },
+{ 0, 17, 21, 46, },
+{ 0, 13, 23, 41, },
+{ 0, 11, 21, 33, },
+{ 0, 11, 18, 31, },
+{ 2, 34, 25, 32, },
+{ 12, 52, 29, 36, },
+{ 17, 28, 24, 36, },
+{ 16, 19, 23, 33, },
+{ 16, 19, 22, 30, },
+{ 15, 19, 21, 31, },
+{ 15, 19, 24, 35, },
+{ 14, 20, 24, 35, },
+{ 13, 21, 19, 22, },
+{ 13, 21, 16, 15, },
+{ 11, 20, 25, 17, },
+{ 7, 21, 62, 42, },
+{ 4, 19, 72, 56, },
+{ 2, 15, 55, 49, },
+{ 1, 15, 49, 40, },
+{ 1, 17, 41, 31, },
+{ 1, 20, 36, 33, },
+{ 0, 19, 33, 36, },
+{ 1, 15, 30, 31, },
+{ 0, 17, 25, 22, },
+{ 0, 20, 19, 15, },
+{ 0, 20, 19, 14, },
+{ 0, 17, 23, 15, },
+{ 0, 15, 19, 14, },
+{ 0, 15, 15, 14, },
+{ 0, 12, 15, 18, },
+{ 0, 11, 15, 25, },
+{ 0, 12, 23, 43, },
+{ 0, 14, 26, 48, },
+{ 0, 12, 21, 36, },
+{ 0, 11, 18, 27, },
+{ 1, 21, 21, 25, },
+{ 8, 42, 28, 30, },
+{ 16, 34, 25, 29, },
+{ 16, 22, 20, 20, },
+{ 16, 22, 16, 14, },
+{ 17, 21, 14, 15, },
+{ 15, 16, 21, 33, },
+{ 13, 15, 29, 46, },
+{ 13, 16, 26, 37, },
+{ 13, 15, 22, 32, },
+{ 11, 14, 20, 30, },
+{ 8, 12, 24, 34, },
+{ 6, 15, 27, 40, },
+{ 3, 17, 23, 34, },
+{ 2, 16, 18, 28, },
+{ 0, 13, 17, 29, },
+{ 2, 31, 22, 26, },
+{ 12, 52, 27, 33, },
+{ 17, 34, 21, 35, },
+{ 16, 23, 15, 22, },
+{ 17, 20, 12, 17, },
+{ 16, 23, 29, 21, },
+{ 13, 22, 66, 39, },
+{ 12, 20, 67, 47, },
+{ 12, 21, 50, 40, },
+{ 11, 23, 44, 32, },
+{ 10, 23, 37, 31, },
+{ 7, 17, 34, 40, },
+{ 5, 14, 35, 49, },
+{ 3, 12, 29, 41, },
+{ 1, 12, 27, 37, },
+{ 0, 16, 26, 31, },
+{ 4, 40, 34, 32, },
+{ 14, 47, 30, 29, },
+{ 17, 25, 17, 21, },
+{ 16, 22, 13, 14, },
+{ 17, 20, 14, 14, },
+{ 15, 17, 20, 27, },
+{ 14, 15, 26, 44, },
+{ 13, 16, 27, 41, },
+{ 13, 16, 23, 29, },
+{ 12, 14, 21, 27, },
+{ 10, 14, 21, 28, },
+{ 7, 16, 24, 31, },
+{ 4, 12, 25, 32, },
+{ 2, 11, 21, 25, },
+{ 1, 10, 14, 14, },
+{ 0, 11, 14, 16, },
+{ 0, 13, 18, 35, },
+{ 0, 13, 22, 45, },
+{ 0, 11, 20, 37, },
+{ 0, 11, 16, 29, },
+{ 0, 14, 15, 22, },
+{ 5, 40, 25, 24, },
+{ 14, 44, 30, 37, },
+{ 15, 24, 27, 35, },
+{ 15, 15, 23, 31, },
+{ 16, 12, 19, 28, },
+{ 15, 13, 21, 31, },
+{ 14, 16, 24, 41, },
+{ 13, 16, 22, 39, },
+{ 13, 13, 20, 29, },
+{ 12, 15, 18, 19, },
+{ 9, 18, 34, 24, },
+{ 7, 18, 69, 49, },
+{ 4, 17, 68, 55, },
+{ 2, 16, 54, 51, },
+{ 1, 14, 51, 47, },
+{ 1, 13, 44, 46, },
+{ 0, 11, 35, 43, },
+{ 1, 11, 32, 40, },
+{ 1, 11, 29, 39, },
+{ 0, 9, 26, 34, },
+{ 0, 12, 26, 31, },
+{ 0, 13, 28, 31, },
+{ 0, 13, 27, 30, },
+{ 0, 12, 26, 28, },
+{ 0, 10, 25, 27, },
+{ 0, 11, 21, 26, },
+{ 0, 11, 21, 28, },
+{ 0, 13, 25, 40, },
+{ 0, 14, 25, 37, },
+{ 0, 13, 22, 33, },
+{ 0, 14, 18, 29, },
+{ 2, 30, 19, 26, },
+{ 11, 51, 28, 36, },
+{ 16, 32, 30, 39, },
+{ 15, 23, 28, 33, },
+{ 16, 19, 26, 29, },
+{ 16, 18, 24, 26, },
+{ 14, 20, 26, 32, },
+{ 14, 21, 29, 37, },
+{ 13, 22, 26, 28, },
+{ 12, 22, 20, 17, },
+{ 11, 23, 19, 16, },
+{ 8, 23, 28, 27, },
+{ 5, 18, 32, 40, },
+{ 3, 17, 27, 33, },
+{ 1, 15, 23, 20, },
+{ 0, 17, 20, 15, },
+{ 4, 41, 25, 25, },
+{ 14, 51, 26, 34, },
+{ 17, 32, 19, 26, },
+{ 16, 28, 12, 16, },
+{ 17, 25, 10, 11, },
+{ 16, 28, 39, 25, },
+{ 13, 24, 68, 47, },
+{ 11, 22, 61, 48, },
+{ 12, 20, 49, 44, },
+{ 11, 19, 48, 40, },
+{ 9, 17, 41, 41, },
+{ 7, 15, 39, 45, },
+{ 4, 14, 38, 45, },
+{ 3, 16, 29, 36, },
+{ 1, 15, 25, 33, },
+{ 1, 21, 24, 33, },
+{ 7, 46, 31, 31, },
+{ 16, 41, 25, 23, },
+{ 16, 23, 17, 16, },
+{ 16, 21, 13, 11, },
+{ 16, 18, 12, 11, },
+{ 15, 19, 18, 29, },
+{ 14, 17, 25, 53, },
+{ 13, 17, 24, 44, },
+{ 13, 16, 18, 32, },
+{ 12, 16, 15, 27, },
+{ 9, 15, 17, 29, },
+{ 6, 15, 20, 30, },
+{ 4, 13, 20, 31, },
+{ 2, 15, 18, 27, },
+{ 1, 16, 16, 16, },
+{ 0, 15, 17, 20, },
+{ 0, 15, 21, 39, },
+{ 0, 14, 25, 43, },
+{ 0, 12, 22, 34, },
+{ 0, 10, 18, 30, },
+{ 1, 20, 20, 28, },
+{ 8, 45, 29, 38, },
+{ 16, 40, 29, 40, },
+{ 16, 24, 27, 28, },
+{ 17, 20, 23, 20, },
+{ 17, 21, 21, 18, },
+{ 15, 23, 22, 25, },
+{ 14, 22, 24, 37, },
+{ 13, 23, 20, 28, },
+{ 13, 23, 16, 17, },
+{ 11, 21, 16, 15, },
+{ 9, 20, 47, 29, },
+{ 6, 19, 76, 49, },
+{ 3, 18, 64, 49, },
+{ 2, 19, 52, 46, },
+{ 1, 19, 50, 43, },
+{ 1, 18, 42, 41, },
+{ 0, 17, 37, 43, },
+{ 1, 14, 33, 42, },
+{ 1, 13, 26, 36, },
+{ 0, 13, 23, 31, },
+{ 0, 14, 23, 28, },
+{ 0, 17, 31, 32, },
+{ 0, 16, 28, 32, },
+{ 0, 13, 18, 25, },
+{ 0, 11, 13, 20, },
+{ 0, 11, 11, 19, },
+{ 0, 12, 17, 37, },
+{ 0, 14, 25, 50, },
+{ 0, 14, 23, 42, },
+{ 0, 12, 18, 34, },
+{ 0, 13, 20, 29, },
+{ 4, 37, 29, 28, },
+{ 14, 49, 30, 31, },
+{ 17, 28, 25, 29, },
+{ 16, 21, 18, 19, },
+{ 17, 20, 15, 14, },
+{ 16, 20, 16, 23, },
+{ 14, 18, 25, 43, },
+{ 13, 17, 28, 44, },
+{ 13, 17, 22, 28, },
+{ 12, 17, 21, 21, },
+{ 10, 19, 22, 18, },
+{ 7, 22, 26, 25, },
+{ 4, 19, 27, 35, },
+{ 2, 16, 22, 28, },
+{ 1, 17, 18, 19, },
+{ 1, 25, 18, 17, },
+{ 7, 46, 25, 28, },
+{ 16, 38, 24, 37, },
+{ 16, 20, 20, 29, },
+{ 17, 21, 14, 16, },
+{ 17, 22, 16, 13, },
+{ 15, 25, 51, 30, },
+{ 12, 20, 71, 48, },
+{ 12, 22, 57, 48, },
+{ 12, 22, 49, 39, },
+{ 11, 23, 44, 33, },
+{ 9, 20, 37, 32, },
+{ 6, 21, 39, 44, },
+{ 4, 17, 36, 46, },
+{ 2, 17, 28, 34, },
+{ 1, 20, 22, 21, },
+{ 2, 34, 21, 16, },
+{ 10, 58, 28, 16, },
+{ 17, 40, 20, 14, },
+{ 16, 25, 12, 11, },
+{ 17, 18, 14, 10, },
+{ 16, 17, 15, 14, },
+{ 15, 20, 25, 37, },
+{ 14, 21, 27, 47, },
+{ 13, 19, 22, 34, },
+{ 13, 17, 18, 25, },
+{ 11, 17, 15, 23, },
+{ 8, 19, 18, 22, },
+{ 6, 18, 19, 22, },
+{ 3, 15, 21, 23, },
+{ 1, 15, 21, 20, },
+{ 0, 12, 16, 14, },
+{ 0, 11, 19, 27, },
+{ 0, 15, 27, 44, },
+{ 0, 13, 27, 40, },
+{ 0, 10, 22, 30, },
+{ 0, 10, 18, 26, },
+{ 2, 28, 24, 26, },
+{ 11, 51, 30, 33, },
+{ 17, 30, 28, 40, },
+{ 16, 19, 23, 34, },
+{ 17, 18, 21, 25, },
+{ 16, 17, 23, 23, },
+{ 14, 14, 27, 31, },
+{ 14, 11, 26, 36, },
+{ 13, 17, 22, 27, },
+{ 12, 21, 19, 17, },
+{ 11, 20, 21, 15, },
+{ 8, 20, 57, 38, },
+{ 5, 20, 71, 54, },
+{ 3, 14, 57, 54, },
+{ 1, 13, 52, 44, },
+{ 0, 15, 50, 38, },
+{ 1, 16, 41, 33, },
+{ 0, 20, 31, 28, },
+{ 1, 18, 26, 22, },
+{ 0, 20, 22, 17, },
+{ 0, 20, 21, 16, },
+{ 0, 20, 23, 20, },
+{ 0, 23, 22, 25, },
+{ 0, 22, 21, 24, },
+{ 0, 22, 19, 21, },
+{ 0, 23, 17, 21, },
+{ 0, 23, 19, 28, },
+{ 0, 23, 29, 39, },
+{ 0, 17, 32, 43, },
+{ 0, 17, 25, 38, },
+{ 0, 20, 20, 26, },
+{ 1, 22, 19, 19, },
+{ 2, 28, 26, 19, },
+{ 2, 29, 35, 15, },
+{ 2, 28, 45, 14, },
+{ 8, 28, 51, 15, },
+{ 11, 27, 46, 14, },
+{ 12, 26, 37, 13, },
+{ 8, 27, 31, 12, },
+{ 5, 22, 24, 11, },
+{ 4, 13, 16, 10, },
+{ 4, 6, 13, 9, },
+{ 4, 5, 16, 11, },
+{ 4, 7, 24, 16, },
+{ 5, 8, 23, 19, },
+{ 5, 6, 20, 20, },
+{ 4, 5, 18, 19, },
+{ 3, 4, 16, 16, },
+{ 1, 3, 15, 15, },
+{ 0, 2, 15, 13, },
+{ 0, 1, 15, 11, },
+{ 0, 1, 13, 11, },
+{ 0, 1, 13, 12, },
+{ 0, 2, 18, 14, },
+{ 0, 3, 23, 16, },
+{ 0, 3, 21, 17, },
+{ 0, 3, 18, 15, },
+{ 0, 5, 17, 13, },
+{ 0, 5, 13, 9, },
+{ 0, 3, 7, 4, },
+{ 0, 1, 4, 2, },
+{ 0, 0, 3, 1, },
+{ 0, 0, 3, 1, },
+{ 0, 0, 7, 4, },
+{ 0, 0, 12, 8, },
+{ 0, 0, 12, 10, },
+{ 0, 0, 11, 10, },
+{ 0, 0, 11, 9, },
+{ 0, 1, 12, 9, },
+{ 0, 2, 19, 12, },
+{ 0, 3, 25, 15, },
+{ 0, 4, 22, 16, },
+{ 0, 5, 21, 14, },
+{ 0, 4, 18, 9, },
+{ 0, 4, 19, 11, },
+{ 0, 5, 23, 16, },
+{ 0, 5, 22, 14, },
+{ 0, 4, 19, 12, },
+{ 0, 5, 18, 12, },
+{ 0, 4, 23, 13, },
+{ 0, 5, 28, 15, },
+{ 0, 4, 27, 17, },
+{ 0, 3, 22, 17, },
+{ 0, 3, 21, 16, },
+{ 0, 3, 16, 11, },
+{ 0, 2, 8, 5, },
+{ 0, 0, 5, 3, },
+{ 0, 0, 3, 1, },
+{ 0, 0, 2, 1, },
+{ 0, 1, 7, 4, },
+{ 0, 2, 16, 10, },
+{ 0, 3, 19, 14, },
+{ 0, 3, 16, 13, },
+{ 0, 3, 16, 14, },
+{ 0, 2, 15, 13, },
+{ 0, 2, 15, 13, },
+{ 0, 3, 13, 12, },
+{ 0, 3, 7, 5, },
+{ 0, 1, 2, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 2, 1, },
+{ 0, 1, 11, 7, },
+{ 0, 3, 21, 15, },
+{ 0, 4, 21, 17, },
+{ 0, 4, 18, 15, },
+{ 0, 4, 19, 15, },
+{ 0, 4, 21, 13, },
+{ 0, 4, 24, 17, },
+{ 0, 4, 27, 24, },
+{ 0, 3, 23, 22, },
+{ 0, 3, 20, 17, },
+{ 0, 4, 18, 16, },
+{ 0, 6, 13, 10, },
+{ 0, 5, 5, 3, },
+{ 0, 1, 2, 1, },
+{ 0, 0, 2, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 1, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 1, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+{ 0, 0, 0, 0, },
+};
+
+static lv_obj_t * album_image_create(lv_obj_t * parent)
+{
+    lv_obj_t * img;
+    img = lv_image_create(parent);
+
+    switch(app_music_ui_main_obj.track_id) {
+        case 2:
+            lv_image_set_src(img, "L:/rodata/lvgl_data/picture/app_music/cover_3.png");
+            app_music_ui_main_obj.spectrum = spectrum_3;
+            app_music_ui_main_obj.spectrum_len = sizeof(spectrum_3) / sizeof(spectrum_3[0]);
+            break;
+        case 1:
+            lv_image_set_src(img, "L:/rodata/lvgl_data/picture/app_music/cover_2.png");
+            app_music_ui_main_obj.spectrum = spectrum_2;
+            app_music_ui_main_obj.spectrum_len = sizeof(spectrum_2) / sizeof(spectrum_2[0]);
+            break;
+        case 0:
+            lv_image_set_src(img, "L:/rodata/lvgl_data/picture/app_music/cover_1.png");
+            app_music_ui_main_obj.spectrum = spectrum_1;
+            app_music_ui_main_obj.spectrum_len = sizeof(spectrum_1) / sizeof(spectrum_1[0]);
+            break;
+    }
+    lv_image_set_antialias(img, false);
+    lv_obj_align(img, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_add_event_cb(img, album_gesture_event_cb, LV_EVENT_GESTURE, NULL);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(img, LV_OBJ_FLAG_CLICKABLE);
+
+    return img;
+
+}
+
+static void album_gesture_event_cb(lv_event_t * e)
+{
+    LV_UNUSED(e);
+    lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
+    if(dir == LV_DIR_LEFT) _lv_demo_music_album_next(true);
+    if(dir == LV_DIR_RIGHT) _lv_demo_music_album_next(false);
+}
+
+static void play_event_click_cb(lv_event_t * e)
+{
+    lv_obj_t * obj = lv_event_get_target(e);
+    if(lv_obj_has_state(obj, LV_STATE_CHECKED)) {
+        _lv_demo_music_resume();
+    }
+    else {
+        _lv_demo_music_pause();
+    }
+}
+
+static void prev_click_event_cb(lv_event_t * e)
+{
+    LV_UNUSED(e);
+    _lv_demo_music_album_next(false);
+}
+
+static void next_click_event_cb(lv_event_t * e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code == LV_EVENT_CLICKED) {
+        _lv_demo_music_album_next(true);
+    }
+}
+
+static void timer_cb(lv_timer_t * t)
+{
+    LV_UNUSED(t);
+    app_music_ui_main_obj.time_act++;
+    lv_label_set_text_fmt(app_music_ui_main_obj.time_obj, "%"LV_PRIu32":%02"LV_PRIu32, app_music_ui_main_obj.time_act / 60, app_music_ui_main_obj.time_act % 60);
+    lv_slider_set_value(app_music_ui_main_obj.slider_obj, app_music_ui_main_obj.time_act, LV_ANIM_ON);
+}
+
+static void spectrum_end_cb(lv_anim_t * a)
+{
+    LV_UNUSED(a);
+    _lv_demo_music_album_next(true);
+}
+
+static void stop_start_anim(lv_timer_t * t)
+{
+    LV_UNUSED(t);
+    app_music_ui_main_obj.start_anim = false;
+    lv_obj_refresh_ext_draw_size(app_music_ui_main_obj.spectrum_obj);
+}
+
+static void album_fade_anim_cb(void * var, int32_t v)
+{
+    lv_obj_set_style_image_opa(var, v, 0);
+}
+
+
+
+
+
+
+static void auto_step_cb(lv_timer_t * timer);
+
+static lv_obj_t * ctrl;
+static lv_obj_t * list;
+
+static const char * title_list[] = {
+    "Waiting for true love",
+    "Need a Better Future",
+    "Vibrations",
+    "Why now?",
+    "Never Look Back",
+    "It happened Yesterday",
+    "Feeling so High",
+    "Go Deeper",
+    "Find You There",
+    "Until the End",
+    "Unknown",
+    "Unknown",
+    "Unknown",
+    "Unknown",
+};
+
+static const char * artist_list[] = {
+    "The John Smith Band",
+    "My True Name",
+    "Robotics",
+    "John Smith",
+    "My True Name",
+    "Robotics",
+    "Robotics",
+    "Unknown artist",
+    "Unknown artist",
+    "Unknown artist",
+    "Unknown artist",
+    "Unknown artist",
+    "Unknown artist",
+    "Unknown artist",
+    "Unknown artist",
+};
+
+static const char * genre_list[] = {
+    "Rock - 1997",
+    "Drum'n bass - 2016",
+    "Psy trance - 2020",
+    "Metal - 2015",
+    "Metal - 2015",
+    "Metal - 2015",
+    "Metal - 2015",
+    "Metal - 2015",
+    "Metal - 2015",
+    "Metal - 2015",
+    "Metal - 2015",
+    "Metal - 2015",
+    "Metal - 2015",
+    "Metal - 2015",
+};
+
+static const uint32_t time_list[] = {
+    1 * 60 + 14,
+    2 * 60 + 26,
+    1 * 60 + 54,
+    2 * 60 + 24,
+    2 * 60 + 37,
+    3 * 60 + 33,
+    1 * 60 + 56,
+    3 * 60 + 31,
+    2 * 60 + 20,
+    2 * 60 + 19,
+    2 * 60 + 20,
+    2 * 60 + 19,
+    2 * 60 + 20,
+    2 * 60 + 19,
+};
+
+#define sysmon_perf LV_GLOBAL_DEFAULT()->sysmon_perf
+
+const char * _lv_demo_music_get_title(uint32_t track_id)
+{
+    if(track_id >= sizeof(title_list) / sizeof(title_list[0])) return NULL;
+    return title_list[track_id];
+}
+
+const char * _lv_demo_music_get_artist(uint32_t track_id)
+{
+    if(track_id >= sizeof(artist_list) / sizeof(artist_list[0])) return NULL;
+    return artist_list[track_id];
+}
+
+const char * _lv_demo_music_get_genre(uint32_t track_id)
+{
+    if(track_id >= sizeof(genre_list) / sizeof(genre_list[0])) return NULL;
+    return genre_list[track_id];
+}
+
+uint32_t _lv_demo_music_get_track_length(uint32_t track_id)
+{
+    if(track_id >= sizeof(time_list) / sizeof(time_list[0])) return 0;
+    return time_list[track_id];
+}
+
+
+static void auto_step_cb(lv_timer_t * t)
+{
+    LV_UNUSED(t);
+    static uint32_t state = 0;
+
+#if LV_DEMO_MUSIC_LARGE
+    const lv_font_t * font_small = &lv_font_montserrat_22;
+    const lv_font_t * font_large = &lv_font_montserrat_32;
+#else
+    const lv_font_t * font_small = &lv_font_montserrat_12;
+    const lv_font_t * font_large = &lv_font_montserrat_16;
+#endif
+
+    switch(state) {
+        case 5:
+            _lv_demo_music_album_next(true);
+            break;
+
+        case 6:
+            _lv_demo_music_album_next(true);
+            break;
+        case 7:
+            _lv_demo_music_album_next(true);
+            break;
+        case 8:
+            _lv_demo_music_play(0);
+            break;
+#if LV_DEMO_MUSIC_SQUARE || LV_DEMO_MUSIC_ROUND
+        case 11:
+            lv_obj_scroll_by(ctrl, 0, -LV_VER_RES, LV_ANIM_ON);
+            break;
+        case 13:
+            lv_obj_scroll_by(ctrl, 0, -LV_VER_RES, LV_ANIM_ON);
+            break;
+#else
+        case 12:
+            lv_obj_scroll_by(ctrl, 0, -LV_VER_RES, LV_ANIM_ON);
+            break;
+#endif
+        case 15:
+            lv_obj_scroll_by(list, 0, -300, LV_ANIM_ON);
+            break;
+        case 16:
+            lv_obj_scroll_by(list, 0, 300, LV_ANIM_ON);
+            break;
+        case 18:
+            _lv_demo_music_play(1);
+            break;
+        case 19:
+            lv_obj_scroll_by(ctrl, 0, LV_VER_RES, LV_ANIM_ON);
+            break;
+#if LV_DEMO_MUSIC_SQUARE || LV_DEMO_MUSIC_ROUND
+        case 20:
+            lv_obj_scroll_by(ctrl, 0, LV_VER_RES, LV_ANIM_ON);
+            break;
+#endif
+        case 30:
+            _lv_demo_music_play(2);
+            break;
+        case 40: {
+                lv_obj_t * bg = lv_layer_top();
+                lv_obj_set_style_bg_color(bg, lv_color_hex(0x6f8af6), 0);
+                lv_obj_set_style_text_color(bg, lv_color_white(), 0);
+                lv_obj_set_style_bg_opa(bg, LV_OPA_COVER, 0);
+                lv_obj_fade_in(bg, 400, 0);
+                lv_obj_t * dsc = lv_label_create(bg);
+                lv_obj_set_style_text_font(dsc, font_small, 0);
+                lv_label_set_text(dsc, "The average FPS is");
+                lv_obj_align(dsc, LV_ALIGN_TOP_MID, 0, 90);
+
+                lv_obj_t * num = lv_label_create(bg);
+                lv_obj_set_style_text_font(num, font_large, 0);
+#if LV_USE_PERF_MONITOR
+                const lv_sysmon_perf_info_t * info = lv_subject_get_pointer(&sysmon_perf.subject);
+                lv_label_set_text_fmt(num, "%" LV_PRIu32, info->calculated.fps_avg_total);
+#endif
+                lv_obj_align(num, LV_ALIGN_TOP_MID, 0, 120);
+
+                lv_obj_t * attr = lv_label_create(bg);
+                lv_obj_set_style_text_align(attr, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_set_style_text_font(attr, font_small, 0);
+#if LV_DEMO_MUSIC_SQUARE || LV_DEMO_MUSIC_ROUND
+                lv_label_set_text(attr, "Copyright 2020 LVGL Kft.\nwww.lvgl.io | lvgl@lvgl.io");
+#else
+                lv_label_set_text(attr, "Copyright 2020 LVGL Kft. | www.lvgl.io | lvgl@lvgl.io");
+#endif
+                lv_obj_align(attr, LV_ALIGN_BOTTOM_MID, 0, -10);
+                break;
+            }
+        case 41:
+            lv_screen_load(lv_obj_create(NULL));
+            _lv_demo_music_pause();
+            break;
+    }
+    state++;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+typedef struct
+{
+    lv_obj_t * main_bg;
+    lv_obj_t * task_bar;
+    lv_obj_t * cont;
+    lv_obj_t * flo_btn;
+}app_music_ui;
+
+app_music_ui app_music_ui_obj;
+
+
+static void app_music_event_cb(lv_event_t * e) {
+    lv_event_code_t code = lv_event_get_code(e);
+    
+    if (code == LV_EVENT_PRESSING) 
+    {
+    }
+}
+
+void app_music_ui_init()
+{
+    int i;
+    
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(0x343247), 0);
+
+    list = _lv_demo_music_list_create(lv_screen_active());
+    ctrl = _lv_demo_music_main_create(lv_screen_active());
+
+    //lv_timer_create(auto_step_cb, 1000, NULL);
+}
